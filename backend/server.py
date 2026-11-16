@@ -791,6 +791,9 @@ SEED_MARKETS = [
     ("Supermercados BH", "Av. Juscelino Kubitschek, Benfica", "Benfica", "#0057B8"),
     ("Mineirão Atacarejo", "Av. Deusdedith Salgado, Teixeiras", "Teixeiras", "#0B7A3B"),
     ("Assaí Atacadista", "Av. Brasil, Mariano Procópio", "Mariano Procópio", "#1F3A93"),
+    ("Carrefour Hipermercado", "Av. Presidente Itamar Franco, Cascatinha", "Cascatinha", "#0E5AA7"),
+    ("Pais & Filhos Supermercados", "Rua Halfeld, Centro", "Centro", "#D62E2E"),
+    ("Mart Minas", "Av. Juiz de Fora, Granjas Betânia", "Granjas Betânia", "#E86A10"),
 ]
 SEED_PRODUCTS = [
     ("Arroz Branco Tipo 1", "Tio João", "5kg", "Mercearia", 27.9),
@@ -820,23 +823,28 @@ SEED_PRODUCTS = [
 
 
 async def seed():
-    if await db.supermarkets.count_documents({}) > 0:
-        return
+    """Idempotent: adds any missing sample market/product and 6 weeks of sample flyers for markets without offers."""
     mids = []
     for name, addr, region, color in SEED_MARKETS:
-        r = await db.supermarkets.insert_one(Supermarket(name=name, address=addr, region=region, color=color).to_mongo())
-        mids.append((str(r.inserted_id), name))
+        d = await db.supermarkets.find_one({"name": name})
+        mid = str(d["_id"]) if d else str((await db.supermarkets.insert_one(
+            Supermarket(name=name, address=addr, region=region, color=color).to_mongo())).inserted_id)
+        mids.append((mid, name))
     pids = []
     for name, brand, size, cat, base in SEED_PRODUCTS:
-        p = Product(key=product_key(name, brand, size), name=name, brand=brand, size=norm_size(size), category=cat)
-        r = await db.products.insert_one(p.to_mongo())
-        pids.append((str(r.inserted_id), base))
+        key = product_key(name, brand, size)
+        d = await db.products.find_one({"key": key})
+        pid = str(d["_id"]) if d else str((await db.products.insert_one(Product(
+            key=key, name=name, brand=brand, size=norm_size(size), category=cat).to_mongo())).inserted_id)
+        pids.append((pid, base))
     today = now().replace(hour=0, minute=0, second=0, microsecond=0)
     offers = []
-    for w in range(5, -1, -1):  # 5 past weeks + current week
-        start = today - timedelta(days=7 * w)
-        end = start + timedelta(days=7) - timedelta(seconds=1)
-        for mi, (mid, mname) in enumerate(mids):
+    for mi, (mid, mname) in enumerate(mids):
+        if await db.offers.count_documents({"supermarket_id": mid}, limit=1):
+            continue
+        for w in range(5, -1, -1):  # 5 past weeks + current week
+            start = today - timedelta(days=7 * w)
+            end = start + timedelta(days=7) - timedelta(seconds=1)
             fr = await db.flyers.insert_one(Flyer(
                 supermarket_id=mid, supermarket_name=mname, title=f"Ofertas da semana - {mname}", source="exemplo",
                 valid_from=iso(start), valid_until=iso(end), products_count=0, created_at=iso(start)).to_mongo())
@@ -852,8 +860,9 @@ async def seed():
                                     valid_until=iso(end), source="exemplo", updated_at=iso(start)).to_mongo())
                 count += 1
             await db.flyers.update_one({"_id": fr.inserted_id}, {"$set": {"products_count": count}})
-    await db.offers.insert_many(offers)
-    logger.info("Seeded sample data for %s", CITY)
+    if offers:
+        await db.offers.insert_many(offers)
+        logger.info("Seeded %d sample offers for %s", len(offers), CITY)
 
 
 app.include_router(api)
