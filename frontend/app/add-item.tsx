@@ -1,0 +1,172 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { router } from "expo-router";
+import { useState } from "react";
+import { FlatList, Pressable, Text, TextInput, View } from "react-native";
+import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { api, money } from "@/src/api";
+import { ScreenHeader } from "@/src/components/screen-header";
+import { Button, Chips, Ionicons, Loading } from "@/src/components/ui";
+import { useApi } from "@/src/hooks";
+import { makeStyles, useTheme } from "@/src/theme";
+import { useToast } from "@/src/toast";
+
+type P = { id: string; name: string; brand: string; size: string; best_price: number | null; best_market: string | null; offers_count: number };
+
+export default function AddItem() {
+  const insets = useSafeAreaInsets();
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
+  const [brand, setBrand] = useState("");
+  const [size, setSize] = useState("");
+  const cats = useApi<string[]>("/categories");
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  if (cat) params.set("category", cat);
+  const { data, isLoading } = useApi<P[]>(`/products?${params.toString()}`);
+
+  const add = async (body: object, label: string) => {
+    try {
+      await api("/list/items", { method: "POST", body });
+      qc.invalidateQueries({ queryKey: ["/list"] });
+      qc.invalidateQueries({ queryKey: ["/dashboard"] });
+      toast(`${label} adicionado à lista`);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
+  return (
+    <View style={styles.root}>
+      <ScreenHeader
+        title="Adicionar produto"
+        back
+        right={
+          <Pressable testID="add-item-done-button" onPress={() => router.back()} style={styles.done} hitSlop={6}>
+            <Text style={styles.doneText}>Concluir</Text>
+          </Pressable>
+        }
+      />
+      <View style={styles.search}>
+        <Ionicons name="search" size={20} color={colors.muted} />
+        <TextInput
+          testID="add-item-search-input"
+          value={q}
+          onChangeText={setQ}
+          placeholder="Buscar: arroz, leite, café..."
+          placeholderTextColor={colors.muted}
+          style={styles.searchInput}
+          returnKeyType="search"
+        />
+      </View>
+      <Chips
+        options={[{ label: "Todas", value: null }, ...(cats.data ?? []).map((c) => ({ label: c, value: c as string | null }))]}
+        value={cat}
+        onChange={setCat}
+        testIDPrefix="add-item-category-chip"
+      />
+      {isLoading ? (
+        <Loading />
+      ) : (
+        <FlatList
+          data={data}
+          keyExtractor={(p) => p.id}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 140 + insets.bottom, gap: 8 }}
+          ListEmptyComponent={<Text style={styles.none}>Nenhum produto no catálogo. Adicione manualmente abaixo.</Text>}
+          renderItem={({ item, index }) => (
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.name}>{item.name}</Text>
+                <Text style={styles.meta}>{[item.brand, item.size].filter(Boolean).join(" · ")}</Text>
+                <Text style={styles.best}>
+                  {item.best_price != null ? `a partir de ${money(item.best_price)} · ${item.offers_count} mercados` : "sem oferta vigente"}
+                </Text>
+              </View>
+              <Pressable testID={`add-product-button-${index}`} onPress={() => add({ product_id: item.id, quantity: 1 }, item.name)} style={styles.plus}>
+                <Ionicons name="add" size={24} color={colors.onBrandPrimary} />
+              </Pressable>
+            </View>
+          )}
+        />
+      )}
+      <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+        {manual ? (
+          <View style={{ gap: 8 }}>
+            <Text style={styles.footTitle}>Item manual: “{q || "digite o nome na busca"}”</Text>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <TextInput testID="manual-brand-input" value={brand} onChangeText={setBrand} placeholder="Marca" placeholderTextColor={colors.muted} style={[styles.input, { flex: 1 }]} />
+              <TextInput testID="manual-size-input" value={size} onChangeText={setSize} placeholder="Tamanho (ex: 1kg)" placeholderTextColor={colors.muted} style={[styles.input, { flex: 1 }]} />
+            </View>
+            <Button
+              testID="manual-add-submit-button"
+              title="Adicionar à lista"
+              disabled={!q.trim()}
+              onPress={() => {
+                add({ name: q.trim(), brand, size, quantity: 1 }, q.trim());
+                setBrand("");
+                setSize("");
+                setManual(false);
+              }}
+            />
+          </View>
+        ) : (
+          <Button testID="manual-add-toggle-button" title="Não encontrou? Adicionar manualmente" variant="secondary" icon="create-outline" onPress={() => setManual(true)} />
+        )}
+      </KeyboardStickyView>
+    </View>
+  );
+}
+
+const useStyles = makeStyles((c) => ({
+  root: { flex: 1, backgroundColor: c.surface },
+  done: { height: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: c.brandPrimary, justifyContent: "center" },
+  doneText: { color: c.onBrandPrimary, fontWeight: "800" },
+  search: {
+    marginHorizontal: 16,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: c.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: c.border,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    gap: 8,
+  },
+  searchInput: { flex: 1, fontSize: 16, color: c.onSurface, height: "100%" },
+  none: { textAlign: "center", color: c.muted, padding: 24 },
+  row: {
+    backgroundColor: c.surfaceSecondary,
+    borderRadius: 16,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  name: { fontSize: 15, fontWeight: "800", color: c.onSurface },
+  meta: { fontSize: 12, color: c.muted },
+  best: { fontSize: 12, color: c.brandSecondary, fontWeight: "700", marginTop: 2 },
+  plus: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.brandSecondary, alignItems: "center", justifyContent: "center" },
+  footer: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: c.surfaceSecondary,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  footTitle: { fontWeight: "700", color: c.onSurface },
+  input: { height: 48, borderRadius: 12, backgroundColor: c.surfaceTertiary, paddingHorizontal: 12, color: c.onSurface, fontSize: 15 },
+}));

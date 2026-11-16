@@ -1,108 +1,875 @@
 import asyncio
-from contextlib import suppress
-from fastapi import FastAPI, APIRouter, Query
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import ASCENDING, DESCENDING, IndexModel
-import os
+import base64
+import json
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
+import os
+import re
+import unicodedata
 import uuid
-from datetime import datetime, timezone
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Annotated, Any, List, Optional
 
+import bcrypt
+import jwt
+from bson import ObjectId
+from dotenv import load_dotenv
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
+from pymongo import ASCENDING, DESCENDING, IndexModel
+from starlette.middleware.cors import CORSMiddleware
+
+from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+db = client[os.environ["DB_NAME"]]
+JWT_SECRET = os.environ["JWT_SECRET"]
+EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
+CITY = "Juiz de Fora - MG"
+logger = logging.getLogger(__name__)
 
-# One entry per collection: every field a route filters, sorts or dedupes on. Add the index in the same edit as the query.
 INDEXES: dict[str, list[IndexModel]] = {
-    "status_checks": [
-        IndexModel([("id", ASCENDING)], name="id", unique=True),
-        IndexModel([("timestamp", DESCENDING)], name="timestamp_desc"),
+    "users": [IndexModel([("email", ASCENDING)], name="email", unique=True)],
+    "supermarkets": [IndexModel([("region", ASCENDING)], name="region")],
+    "flyers": [IndexModel([("created_at", DESCENDING)], name="created_desc")],
+    "products": [
+        IndexModel([("key", ASCENDING)], name="key", unique=True),
+        IndexModel([("category", ASCENDING)], name="category"),
     ],
+    "offers": [
+        IndexModel([("product_id", ASCENDING), ("valid_until", DESCENDING)], name="product_valid"),
+        IndexModel([("supermarket_id", ASCENDING)], name="market"),
+    ],
+    "list_items": [IndexModel([("user_id", ASCENDING)], name="user")],
+    "comparisons": [IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created")],
+    "alerts": [IndexModel([("user_id", ASCENDING)], name="user")],
 }
 
 
 async def ensure_indexes() -> None:
     for collection, models in INDEXES.items():
-        for model in models:  # one at a time so a bad spec skips only itself
+        for model in models:
             try:
                 await db[collection].create_indexes([model])
-            except Exception as exc:  # never block boot on an index; the log line names what to fix
-                logging.getLogger(__name__).error("ensure_indexes(%s.%s): %s", collection, model.document["name"], exc)
+            except Exception as exc:
+                logger.error("ensure_indexes(%s.%s): %s", collection, model.document["name"], exc)
 
-# Create the main app without a prefix
+
+# ---------------- Models ----------------
+PyObjectId = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, ObjectId) else v)]
+
+
+class BaseDocument(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    id: Optional[PyObjectId] = Field(default=None, alias="_id")
+
+    @classmethod
+    def from_mongo(cls, doc: dict):
+        return cls.model_validate(doc)
+
+    def to_mongo(self) -> dict:
+        d = self.model_dump(by_alias=True, exclude_none=False)
+        if d.get("_id") is None:
+            d.pop("_id", None)
+        else:
+            d["_id"] = ObjectId(d["_id"])
+        return d
+
+    def out(self) -> dict:
+        return self.model_dump()
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+class User(BaseDocument):
+    email: str
+    name: str
+    password_hash: str
+    region: str = "Centro"
+    created_at: str = Field(default_factory=lambda: iso(now()))
+
+
+class Supermarket(BaseDocument):
+    name: str
+    address: str
+    region: str
+    city: str = CITY
+    color: str = "#1DA642"
+
+
+class Flyer(BaseDocument):
+    supermarket_id: str
+    supermarket_name: str
+    title: str
+    source: str  # "upload_ia" | "exemplo"
+    valid_from: str
+    valid_until: str
+    products_count: int = 0
+    review_count: int = 0
+    status: str = "processado"
+    created_at: str = Field(default_factory=lambda: iso(now()))
+
+
+class Product(BaseDocument):
+    key: str
+    name: str
+    brand: str = ""
+    size: str = ""
+    category: str = "Outros"
+
+
+class Offer(BaseDocument):
+    product_id: str
+    supermarket_id: str
+    flyer_id: Optional[str] = None
+    price: float
+    regular_price: Optional[float] = None
+    valid_from: str
+    valid_until: str
+    source: str
+    confidence: float = 1.0
+    needs_review: bool = False
+    raw_name: str = ""
+    updated_at: str = Field(default_factory=lambda: iso(now()))
+
+
+class ListItem(BaseDocument):
+    user_id: str
+    product_id: Optional[str] = None
+    name: str
+    brand: str = ""
+    size: str = ""
+    quantity: int = 1
+    checked: bool = False
+    created_at: str = Field(default_factory=lambda: iso(now()))
+
+
+class Comparison(BaseDocument):
+    user_id: str
+    created_at: str = Field(default_factory=lambda: iso(now()))
+    items_count: int
+    best_market: Optional[str] = None
+    best_total: float = 0
+    worst_total: float = 0
+    savings: float = 0
+    results: List[dict] = []
+
+
+class Alert(BaseDocument):
+    user_id: str
+    product_id: str
+    product_name: str
+    target_price: float
+    created_at: str = Field(default_factory=lambda: iso(now()))
+
+
+# ---------------- Normalization / equivalence rules ----------------
+def strip_accents(s: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
+def norm_text(s: str) -> str:
+    s = strip_accents((s or "").lower())
+    s = re.sub(r"[^a-z0-9 ]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+UNIT_MAP = {"kg": "kg", "quilo": "kg", "g": "g", "gr": "g", "grama": "g", "gramas": "g", "l": "l", "lt": "l",
+            "litro": "l", "litros": "l", "ml": "ml", "un": "un", "und": "un", "unid": "un", "unidade": "un"}
+
+
+def norm_size(size: str) -> str:
+    s = strip_accents((size or "").lower()).replace(",", ".")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([a-z]+)", s)
+    if not m:
+        return s.strip()
+    val, unit = float(m.group(1)), UNIT_MAP.get(m.group(2), m.group(2))
+    if unit == "g" and val >= 1000:
+        val, unit = val / 1000, "kg"
+    if unit == "ml" and val >= 1000:
+        val, unit = val / 1000, "l"
+    return f"{val:g}{unit}"
+
+
+def product_key(name: str, brand: str, size: str) -> str:
+    return f"{norm_text(name)}|{norm_text(brand)}|{norm_size(size)}"
+
+
+async def match_product(name: str, brand: str, size: str, category: str) -> tuple[str, float]:
+    """Rule based equivalence: exact key → 1.0; same brand+size and similar name → ratio; else new product."""
+    key = product_key(name, brand, size)
+    existing = await db.products.find_one({"key": key})
+    if existing:
+        return str(existing["_id"]), 1.0
+    nsize, nbrand, nname = norm_size(size), norm_text(brand), norm_text(name)
+    best, best_ratio = None, 0.0
+    ntokens = set(nname.split())
+    async for p in db.products.find({}, {"key": 1}):
+        pname, pbrand, psize = p["key"].split("|")
+        if psize != nsize or (nbrand and pbrand and pbrand != nbrand):
+            continue
+        r = SequenceMatcher(None, pname, nname).ratio()
+        # rule: same brand + size and every word of the shorter name present in the other → equivalent
+        ptokens = set(pname.split())
+        if nbrand and pbrand and ntokens and (ntokens <= ptokens or ptokens <= ntokens):
+            r = max(r, 0.86)
+        if r > best_ratio:
+            best, best_ratio = p, r
+    if best and best_ratio >= 0.85:
+        return str(best["_id"]), round(best_ratio, 2)
+    prod = Product(key=key, name=name.strip().title(), brand=brand.strip().title(), size=norm_size(size) or size,
+                   category=category or "Outros")
+    res = await db.products.insert_one(prod.to_mongo())
+    return str(res.inserted_id), 0.9 if nbrand and nsize else 0.6
+
+
+# ---------------- Auth ----------------
+bearer = HTTPBearer(auto_error=False)
+
+
+def make_token(user_id: str) -> str:
+    n = now()
+    return jwt.encode({"sub": user_id, "iat": n, "exp": n + timedelta(days=30), "type": "access"}, JWT_SECRET,
+                      algorithm="HS256")
+
+
+async def current_user(creds: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)]) -> User:
+    err = HTTPException(401, "Sessão inválida ou expirada")
+    if not creds:
+        raise err
+    try:
+        payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise err
+    uid = payload.get("sub")
+    if not uid or not ObjectId.is_valid(uid):
+        raise err
+    doc = await db.users.find_one({"_id": ObjectId(uid)})
+    if not doc:
+        raise err
+    return User.from_mongo(doc)
+
+
+def public_user(u: User) -> dict:
+    return {"id": u.id, "email": u.email, "name": u.name, "region": u.region, "created_at": u.created_at}
+
+
+class RegisterIn(BaseModel):
+    name: str = Field(min_length=1)
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
 app = FastAPI()
 
-# Probe endpoint for the deployer and pod health checks: root-level (not /api), no DB call.
+
 @app.get("/health", include_in_schema=False)
 @app.head("/health", include_in_schema=False)
 async def health():
     return {"status": "ok"}
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+
+api = APIRouter(prefix="/api")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+@api.post("/auth/register", status_code=201)
+async def register(data: RegisterIn):
+    email = str(data.email).lower().strip()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(409, "E-mail já cadastrado")
+    pw = bcrypt.hashpw(data.password.encode(), bcrypt.gensalt()).decode()
+    user = User(email=email, name=data.name.strip(), password_hash=pw)
+    res = await db.users.insert_one(user.to_mongo())
+    user.id = str(res.inserted_id)
+    return {"access_token": make_token(user.id), "token_type": "bearer", "user": public_user(user)}
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+@api.post("/auth/login")
+async def login(data: LoginIn):
+    doc = await db.users.find_one({"email": str(data.email).lower().strip()})
+    if not doc or not bcrypt.checkpw(data.password.encode(), doc["password_hash"].encode()):
+        raise HTTPException(401, "E-mail ou senha incorretos")
+    user = User.from_mongo(doc)
+    return {"access_token": make_token(user.id), "token_type": "bearer", "user": public_user(user)}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
-    status_checks = await db.status_checks.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+@api.get("/auth/me")
+async def me(user: User = Depends(current_user)):
+    return public_user(user)
 
-# Include the router in the main app
-app.include_router(api_router)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+class RegionIn(BaseModel):
+    region: str
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+
+@api.patch("/auth/me")
+async def update_me(data: RegionIn, user: User = Depends(current_user)):
+    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"region": data.region}})
+    user.region = data.region
+    return public_user(user)
+
+
+# ---------------- Helpers ----------------
+async def markets_map() -> dict[str, Supermarket]:
+    return {str(d["_id"]): Supermarket.from_mongo(d) for d in await db.supermarkets.find().to_list(200)}
+
+
+async def current_offers(product_ids: Optional[list[str]] = None, region: Optional[str] = None) -> list[Offer]:
+    q: dict[str, Any] = {"valid_until": {"$gte": iso(now())}, "valid_from": {"$lte": iso(now())}}
+    if product_ids is not None:
+        q["product_id"] = {"$in": product_ids}
+    if region:
+        ids = [str(d["_id"]) async for d in db.supermarkets.find({"region": region}, {"_id": 1})]
+        q["supermarket_id"] = {"$in": ids}
+    return [Offer.from_mongo(d) for d in await db.offers.find(q).to_list(5000)]
+
+
+def cheapest_by_product_market(offers: list[Offer]) -> dict[tuple[str, str], Offer]:
+    out: dict[tuple[str, str], Offer] = {}
+    for o in offers:
+        k = (o.product_id, o.supermarket_id)
+        if k not in out or o.price < out[k].price:
+            out[k] = o
+    return out
+
+
+# ---------------- Catalog ----------------
+@api.get("/regions")
+async def regions():
+    return {"city": CITY, "regions": sorted(await db.supermarkets.distinct("region"))}
+
+
+@api.get("/supermarkets")
+async def supermarkets(region: Optional[str] = None):
+    q = {"region": region} if region else {}
+    return [Supermarket.from_mongo(d).out() for d in await db.supermarkets.find(q).sort("name", 1).to_list(200)]
+
+
+@api.get("/products")
+async def products(q: str = "", category: Optional[str] = None, user: User = Depends(current_user)):
+    filt: dict[str, Any] = {}
+    if q:
+        filt["key"] = {"$regex": re.escape(norm_text(q))}
+    if category:
+        filt["category"] = category
+    prods = [Product.from_mongo(d) for d in await db.products.find(filt).sort("name", 1).limit(100).to_list(100)]
+    offers = await current_offers([p.id for p in prods])
+    mk = await markets_map()
+    out = []
+    for p in prods:
+        po = [o for o in offers if o.product_id == p.id]
+        best = min(po, key=lambda o: o.price) if po else None
+        out.append({**p.out(), "offers_count": len({o.supermarket_id for o in po}),
+                    "best_price": best.price if best else None,
+                    "best_market": mk[best.supermarket_id].name if best and best.supermarket_id in mk else None})
+    return out
+
+
+@api.get("/categories")
+async def categories():
+    return sorted(await db.products.distinct("category"))
+
+
+@api.get("/products/{pid}")
+async def product_detail(pid: str, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(pid):
+        raise HTTPException(404, "Produto não encontrado")
+    doc = await db.products.find_one({"_id": ObjectId(pid)})
+    if not doc:
+        raise HTTPException(404, "Produto não encontrado")
+    p = Product.from_mongo(doc)
+    mk = await markets_map()
+    cur = cheapest_by_product_market(await current_offers([pid]))
+    current = sorted(
+        [{"supermarket_id": o.supermarket_id, "supermarket": mk[o.supermarket_id].name,
+          "region": mk[o.supermarket_id].region, "price": o.price, "regular_price": o.regular_price,
+          "valid_until": o.valid_until, "updated_at": o.updated_at, "source": o.source,
+          "needs_review": o.needs_review} for o in cur.values() if o.supermarket_id in mk],
+        key=lambda x: x["price"])
+    hist_docs = await db.offers.find({"product_id": pid}).sort("valid_from", 1).to_list(500)
+    weeks: dict[str, float] = {}
+    for d in hist_docs:
+        wk = d["valid_from"][:10]
+        weeks[wk] = min(weeks.get(wk, 1e9), d["price"])
+    history = [{"date": k, "min_price": v} for k, v in sorted(weeks.items())][-8:]
+    # equivalents: same name different brand/size
+    base = p.key.split("|")[0]
+    eq = []
+    async for d in db.products.find({"_id": {"$ne": ObjectId(pid)}}):
+        if SequenceMatcher(None, d["key"].split("|")[0], base).ratio() >= 0.8:
+            eq.append(Product.from_mongo(d))
+    eq_offers = await current_offers([e.id for e in eq])
+    alternatives = []
+    for e in eq:
+        eo = [o for o in eq_offers if o.product_id == e.id]
+        if eo:
+            b = min(eo, key=lambda o: o.price)
+            alternatives.append({**e.out(), "best_price": b.price,
+                                 "best_market": mk[b.supermarket_id].name if b.supermarket_id in mk else ""})
+    return {**p.out(), "current": current, "history": history,
+            "alternatives": sorted(alternatives, key=lambda x: x["best_price"])}
+
+
+# ---------------- Flyers ----------------
+@api.get("/flyers")
+async def flyers(region: Optional[str] = None, user: User = Depends(current_user)):
+    mk = await markets_map()
+    docs = await db.flyers.find().sort("created_at", -1).to_list(200)
+    out = []
+    for d in docs:
+        f = Flyer.from_mongo(d)
+        m = mk.get(f.supermarket_id)
+        if region and (not m or m.region != region):
+            continue
+        out.append({**f.out(), "region": m.region if m else "", "active": f.valid_until >= iso(now())})
+    return out
+
+
+EXTRACT_PROMPT = """Você é um extrator de encartes de supermercado brasileiros.
+Leia a imagem e retorne SOMENTE um JSON válido (sem markdown) no formato:
+{"products":[{"name":"Arroz Branco Tipo 1","brand":"Tio João","size":"5kg","price":24.90,"regular_price":29.90,"category":"Mercearia","confidence":0.95}]}
+Regras: name sem marca e sem tamanho; size com número e unidade (kg,g,l,ml,un); price em reais como número;
+regular_price apenas se aparecer o preço "de"; category entre Mercearia, Hortifruti, Carnes, Laticínios, Bebidas, Limpeza, Higiene, Padaria, Congelados, Outros;
+confidence de 0 a 1 indicando sua certeza na leitura. Ignore itens sem preço legível."""
+
+
+def parse_json(text: str) -> dict:
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise ValueError("sem JSON")
+    return json.loads(m.group(0))
+
+
+@api.post("/flyers/upload")
+async def upload_flyer(
+    supermarket_id: str = Form(...),
+    valid_days: int = Form(7),
+    image: UploadFile = File(...),
+    user: User = Depends(current_user),
+):
+    if not ObjectId.is_valid(supermarket_id):
+        raise HTTPException(400, "Supermercado inválido")
+    mdoc = await db.supermarkets.find_one({"_id": ObjectId(supermarket_id)})
+    if not mdoc:
+        raise HTTPException(404, "Supermercado não encontrado")
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(400, "Imagem vazia")
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
+    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"flyer-{uuid.uuid4()}",
+                   system_message="Extraia produtos e preços de encartes.").with_model("gemini", "gemini-3-flash-preview")
+    text = ""
+    try:
+        async for ev in chat.stream_message(UserMessage(text=EXTRACT_PROMPT, file_contents=[
+                ImageContent(image_base64=base64.b64encode(raw).decode())])):
+            if isinstance(ev, TextDelta):
+                text += ev.content
+            elif isinstance(ev, StreamDone):
+                break
+        items = parse_json(text).get("products", [])
+    except Exception as exc:
+        logger.exception("IA extraction failed: %s", exc)
+        raise HTTPException(502, "Não foi possível ler o encarte. Tente uma foto mais nítida.")
+
+    start = now()
+    end = start + timedelta(days=max(1, min(valid_days, 30)))
+    market = Supermarket.from_mongo(mdoc)
+    flyer = Flyer(supermarket_id=supermarket_id, supermarket_name=market.name,
+                  title=f"Encarte {market.name} - {start.strftime('%d/%m')}", source="upload_ia",
+                  valid_from=iso(start), valid_until=iso(end))
+    fres = await db.flyers.insert_one(flyer.to_mongo())
+    flyer_id = str(fres.inserted_id)
+    extracted, review = [], 0
+    for it in items:
+        try:
+            price = float(it.get("price"))
+        except (TypeError, ValueError):
+            continue
+        name = str(it.get("name") or "").strip()
+        if not name or price <= 0:
+            continue
+        pid, match_conf = await match_product(name, str(it.get("brand") or ""), str(it.get("size") or ""),
+                                              str(it.get("category") or "Outros"))
+        conf = round(min(float(it.get("confidence") or 0.7), match_conf), 2)
+        needs_review = conf < 0.75
+        review += needs_review
+        rp = it.get("regular_price")
+        offer = Offer(product_id=pid, supermarket_id=supermarket_id, flyer_id=flyer_id, price=round(price, 2),
+                      regular_price=float(rp) if isinstance(rp, (int, float)) and rp > price else None,
+                      valid_from=iso(start), valid_until=iso(end), source="upload_ia", confidence=conf,
+                      needs_review=needs_review, raw_name=f"{name} {it.get('brand', '')} {it.get('size', '')}".strip())
+        await db.offers.insert_one(offer.to_mongo())
+        extracted.append({"product_id": pid, "name": offer.raw_name, "price": offer.price, "confidence": conf,
+                          "needs_review": needs_review})
+    await db.flyers.update_one({"_id": fres.inserted_id},
+                               {"$set": {"products_count": len(extracted), "review_count": review}})
+    flyer.id, flyer.products_count, flyer.review_count = flyer_id, len(extracted), review
+    return {"flyer": flyer.out(), "products": extracted}
+
+
+@api.get("/flyers/{fid}")
+async def flyer_detail(fid: str, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(fid):
+        raise HTTPException(404, "Encarte não encontrado")
+    d = await db.flyers.find_one({"_id": ObjectId(fid)})
+    if not d:
+        raise HTTPException(404, "Encarte não encontrado")
+    offers = [Offer.from_mongo(o) for o in await db.offers.find({"flyer_id": fid}).to_list(500)]
+    prods = {str(p["_id"]): Product.from_mongo(p) for p in
+             await db.products.find({"_id": {"$in": [ObjectId(o.product_id) for o in offers]}}).to_list(500)}
+    items = [{"product_id": o.product_id, "name": prods[o.product_id].name if o.product_id in prods else o.raw_name,
+              "brand": prods[o.product_id].brand if o.product_id in prods else "",
+              "size": prods[o.product_id].size if o.product_id in prods else "",
+              "price": o.price, "regular_price": o.regular_price, "confidence": o.confidence,
+              "needs_review": o.needs_review} for o in offers]
+    return {**Flyer.from_mongo(d).out(), "items": sorted(items, key=lambda x: x["name"])}
+
+
+# ---------------- Shopping list ----------------
+class ListItemIn(BaseModel):
+    product_id: Optional[str] = None
+    name: Optional[str] = None
+    brand: str = ""
+    size: str = ""
+    quantity: int = Field(1, ge=1, le=99)
+
+
+class ListItemPatch(BaseModel):
+    quantity: Optional[int] = Field(None, ge=1, le=99)
+    checked: Optional[bool] = None
+
+
+@api.get("/list")
+async def get_list(user: User = Depends(current_user)):
+    items = [ListItem.from_mongo(d) for d in await db.list_items.find({"user_id": user.id}).sort("created_at", 1).to_list(500)]
+    pids = [i.product_id for i in items if i.product_id]
+    cur = await current_offers(pids)
+    mk = await markets_map()
+    out = []
+    for i in items:
+        po = [o for o in cur if o.product_id == i.product_id]
+        b = min(po, key=lambda o: o.price) if po else None
+        out.append({**i.out(), "best_price": b.price if b else None,
+                    "best_market": mk[b.supermarket_id].name if b and b.supermarket_id in mk else None})
+    return out
+
+
+@api.post("/list/items", status_code=201)
+async def add_item(data: ListItemIn, user: User = Depends(current_user)):
+    if data.product_id:
+        if not ObjectId.is_valid(data.product_id):
+            raise HTTPException(400, "Produto inválido")
+        p = await db.products.find_one({"_id": ObjectId(data.product_id)})
+        if not p:
+            raise HTTPException(404, "Produto não encontrado")
+        existing = await db.list_items.find_one({"user_id": user.id, "product_id": data.product_id})
+        if existing:
+            await db.list_items.update_one({"_id": existing["_id"]}, {"$inc": {"quantity": data.quantity}})
+            return ListItem.from_mongo(await db.list_items.find_one({"_id": existing["_id"]})).out()
+        prod = Product.from_mongo(p)
+        item = ListItem(user_id=user.id, product_id=prod.id, name=prod.name, brand=prod.brand, size=prod.size,
+                        quantity=data.quantity)
+    else:
+        if not (data.name or "").strip():
+            raise HTTPException(400, "Informe o nome do produto")
+        pid = None
+        p = await db.products.find_one({"key": product_key(data.name, data.brand, data.size)})
+        if p:
+            pid = str(p["_id"])
+        item = ListItem(user_id=user.id, product_id=pid, name=data.name.strip(), brand=data.brand.strip(),
+                        size=data.size.strip(), quantity=data.quantity)
+    res = await db.list_items.insert_one(item.to_mongo())
+    item.id = str(res.inserted_id)
+    return item.out()
+
+
+@api.patch("/list/items/{iid}")
+async def patch_item(iid: str, data: ListItemPatch, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(iid):
+        raise HTTPException(404, "Item não encontrado")
+    upd = {k: v for k, v in data.model_dump().items() if v is not None}
+    res = await db.list_items.find_one_and_update({"_id": ObjectId(iid), "user_id": user.id}, {"$set": upd},
+                                                  return_document=True)
+    if not res:
+        raise HTTPException(404, "Item não encontrado")
+    return ListItem.from_mongo(res).out()
+
+
+@api.delete("/list/items/{iid}")
+async def delete_item(iid: str, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(iid):
+        raise HTTPException(404, "Item não encontrado")
+    res = await db.list_items.delete_one({"_id": ObjectId(iid), "user_id": user.id})
+    if not res.deleted_count:
+        raise HTTPException(404, "Item não encontrado")
+    return {"ok": True}
+
+
+@api.delete("/list")
+async def clear_list(user: User = Depends(current_user)):
+    await db.list_items.delete_many({"user_id": user.id})
+    return {"ok": True}
+
+
+# ---------------- Basket comparison ----------------
+async def compute_comparison(user: User, region: Optional[str]) -> dict:
+    items = [ListItem.from_mongo(d) for d in await db.list_items.find({"user_id": user.id}).to_list(500)]
+    linked = [i for i in items if i.product_id]
+    mk = await markets_map()
+    if region:
+        mk = {k: v for k, v in mk.items() if v.region == region}
+    best = cheapest_by_product_market(await current_offers([i.product_id for i in linked]))
+    results = []
+    for mid, m in mk.items():
+        total, found, missing, lines = 0.0, 0, [], []
+        for i in linked:
+            o = best.get((i.product_id, mid))
+            if o:
+                total += o.price * i.quantity
+                found += 1
+                lines.append({"name": i.name, "quantity": i.quantity, "unit_price": o.price,
+                              "subtotal": round(o.price * i.quantity, 2)})
+            else:
+                missing.append(i.name)
+        if found:
+            results.append({"supermarket_id": mid, "supermarket": m.name, "region": m.region, "color": m.color,
+                            "total": round(total, 2), "found": found, "missing": missing, "lines": lines})
+    n = len(linked)
+    # rank: markets with full coverage first, then cheaper
+    results.sort(key=lambda r: (-r["found"], r["total"]))
+    complete = [r for r in results if r["found"] == n] if n else []
+    best_r = complete[0] if complete else (results[0] if results else None)
+    worst_total = max((r["total"] for r in complete), default=best_r["total"] if best_r else 0)
+    # best mix: cheapest per item across markets
+    mix_total, mix_lines = 0.0, []
+    for i in linked:
+        cands = [(o, mk[o.supermarket_id]) for (pid, mid), o in best.items() if pid == i.product_id and mid in mk]
+        if cands:
+            o, m = min(cands, key=lambda c: c[0].price)
+            mix_total += o.price * i.quantity
+            mix_lines.append({"name": i.name, "quantity": i.quantity, "supermarket": m.name, "unit_price": o.price})
+    return {
+        "items_count": len(items), "comparable_count": n,
+        "unmatched": [i.name for i in items if not i.product_id],
+        "results": results,
+        "best_market": best_r["supermarket"] if best_r else None,
+        "best_total": best_r["total"] if best_r else 0,
+        "worst_total": round(worst_total, 2),
+        "savings": round(worst_total - best_r["total"], 2) if best_r else 0,
+        "best_mix": {"total": round(mix_total, 2), "lines": mix_lines},
+    }
+
+
+@api.get("/compare")
+async def compare(region: Optional[str] = None, user: User = Depends(current_user)):
+    return await compute_comparison(user, region)
+
+
+@api.post("/compare/save", status_code=201)
+async def save_compare(region: Optional[str] = None, user: User = Depends(current_user)):
+    c = await compute_comparison(user, region)
+    if not c["results"]:
+        raise HTTPException(400, "Nada para comparar ainda")
+    comp = Comparison(user_id=user.id, items_count=c["items_count"], best_market=c["best_market"],
+                      best_total=c["best_total"], worst_total=c["worst_total"], savings=c["savings"],
+                      results=[{k: r[k] for k in ("supermarket", "total", "found")} for r in c["results"]])
+    res = await db.comparisons.insert_one(comp.to_mongo())
+    comp.id = str(res.inserted_id)
+    return comp.out()
+
+
+@api.get("/comparisons")
+async def comparisons(user: User = Depends(current_user)):
+    docs = await db.comparisons.find({"user_id": user.id}).sort("created_at", -1).to_list(100)
+    return [Comparison.from_mongo(d).out() for d in docs]
+
+
+# ---------------- Deals & alerts ----------------
+async def deals_list(region: Optional[str], limit: int) -> list[dict]:
+    offers = [o for o in await current_offers(region=region) if o.regular_price and o.regular_price > o.price]
+    offers.sort(key=lambda o: (o.price / o.regular_price))
+    mk = await markets_map()
+    prods = {str(p["_id"]): Product.from_mongo(p) for p in await db.products.find(
+        {"_id": {"$in": [ObjectId(o.product_id) for o in offers[:limit]]}}).to_list(limit)}
+    return [{"product_id": o.product_id, "name": prods[o.product_id].name, "brand": prods[o.product_id].brand,
+             "size": prods[o.product_id].size, "price": o.price, "regular_price": o.regular_price,
+             "discount": round((1 - o.price / o.regular_price) * 100), "supermarket": mk[o.supermarket_id].name,
+             "region": mk[o.supermarket_id].region, "valid_until": o.valid_until}
+            for o in offers[:limit] if o.product_id in prods and o.supermarket_id in mk]
+
+
+@api.get("/deals")
+async def deals(region: Optional[str] = None, limit: int = 30, user: User = Depends(current_user)):
+    return await deals_list(region, limit)
+
+
+class AlertIn(BaseModel):
+    product_id: str
+    target_price: float = Field(gt=0)
+
+
+@api.post("/alerts", status_code=201)
+async def create_alert(data: AlertIn, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(data.product_id):
+        raise HTTPException(400, "Produto inválido")
+    p = await db.products.find_one({"_id": ObjectId(data.product_id)})
+    if not p:
+        raise HTTPException(404, "Produto não encontrado")
+    await db.alerts.delete_many({"user_id": user.id, "product_id": data.product_id})
+    a = Alert(user_id=user.id, product_id=data.product_id, product_name=p["name"], target_price=data.target_price)
+    res = await db.alerts.insert_one(a.to_mongo())
+    a.id = str(res.inserted_id)
+    return a.out()
+
+
+@api.get("/alerts")
+async def list_alerts(user: User = Depends(current_user)):
+    alerts = [Alert.from_mongo(d) for d in await db.alerts.find({"user_id": user.id}).to_list(200)]
+    cur = await current_offers([a.product_id for a in alerts])
+    mk = await markets_map()
+    out = []
+    for a in alerts:
+        po = [o for o in cur if o.product_id == a.product_id]
+        b = min(po, key=lambda o: o.price) if po else None
+        out.append({**a.out(), "current_price": b.price if b else None,
+                    "supermarket": mk[b.supermarket_id].name if b and b.supermarket_id in mk else None,
+                    "triggered": bool(b and b.price <= a.target_price)})
+    return out
+
+
+@api.delete("/alerts/{aid}")
+async def delete_alert(aid: str, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(aid):
+        raise HTTPException(404, "Alerta não encontrado")
+    await db.alerts.delete_one({"_id": ObjectId(aid), "user_id": user.id})
+    return {"ok": True}
+
+
+# ---------------- Dashboard ----------------
+@api.get("/dashboard")
+async def dashboard(user: User = Depends(current_user)):
+    comps = await db.comparisons.find({"user_id": user.id}).to_list(1000)
+    active_flyers = await db.flyers.count_documents({"valid_until": {"$gte": iso(now())}})
+    list_count = await db.list_items.count_documents({"user_id": user.id})
+    alerts = await list_alerts(user)
+    return {
+        "city": CITY, "region": user.region,
+        "total_savings": round(sum(c.get("savings", 0) for c in comps), 2),
+        "comparisons_count": len(comps),
+        "active_flyers": active_flyers,
+        "markets_count": await db.supermarkets.count_documents({}),
+        "list_count": list_count,
+        "alerts_triggered": sum(1 for a in alerts if a["triggered"]),
+        "top_deals": await deals_list(None, 6),
+    }
+
+
+# ---------------- Seed (sample data for Juiz de Fora) ----------------
+SEED_MARKETS = [
+    ("Bahamas Supermercados", "Av. Barão do Rio Branco, Centro", "Centro", "#E3262E"),
+    ("Bretas", "Av. Presidente Itamar Franco, São Mateus", "São Mateus", "#F28C00"),
+    ("Supermercados BH", "Av. Juscelino Kubitschek, Benfica", "Benfica", "#0057B8"),
+    ("Mineirão Atacarejo", "Av. Deusdedith Salgado, Teixeiras", "Teixeiras", "#0B7A3B"),
+    ("Assaí Atacadista", "Av. Brasil, Mariano Procópio", "Mariano Procópio", "#1F3A93"),
+]
+SEED_PRODUCTS = [
+    ("Arroz Branco Tipo 1", "Tio João", "5kg", "Mercearia", 27.9),
+    ("Arroz Branco Tipo 1", "Camil", "5kg", "Mercearia", 24.5),
+    ("Feijão Carioca", "Camil", "1kg", "Mercearia", 8.4),
+    ("Açúcar Cristal", "União", "5kg", "Mercearia", 21.9),
+    ("Café Torrado e Moído", "Pilão", "500g", "Mercearia", 19.9),
+    ("Café Torrado e Moído", "3 Corações", "500g", "Mercearia", 18.5),
+    ("Óleo de Soja", "Soya", "900ml", "Mercearia", 7.2),
+    ("Macarrão Espaguete", "Renata", "500g", "Mercearia", 4.9),
+    ("Leite Integral", "Itambé", "1l", "Laticínios", 5.6),
+    ("Leite Integral", "Piracanjuba", "1l", "Laticínios", 5.4),
+    ("Queijo Muçarela", "Fatiado", "1kg", "Laticínios", 44.9),
+    ("Manteiga com Sal", "Aviação", "200g", "Laticínios", 14.9),
+    ("Peito de Frango", "Seara", "1kg", "Carnes", 17.9),
+    ("Carne Moída Patinho", "", "1kg", "Carnes", 42.9),
+    ("Banana Prata", "", "1kg", "Hortifruti", 6.9),
+    ("Tomate", "", "1kg", "Hortifruti", 8.5),
+    ("Batata Inglesa", "", "1kg", "Hortifruti", 5.9),
+    ("Pão de Forma", "Pullman", "480g", "Padaria", 9.9),
+    ("Refrigerante Cola", "Coca-Cola", "2l", "Bebidas", 10.9),
+    ("Detergente Líquido", "Ypê", "500ml", "Limpeza", 2.6),
+    ("Sabão em Pó", "Omo", "1.6kg", "Limpeza", 27.9),
+    ("Papel Higiênico", "Neve", "12un", "Higiene", 22.9),
+    ("Creme Dental", "Colgate", "90g", "Higiene", 4.5),
+]
+
+
+async def seed():
+    if await db.supermarkets.count_documents({}) > 0:
+        return
+    mids = []
+    for name, addr, region, color in SEED_MARKETS:
+        r = await db.supermarkets.insert_one(Supermarket(name=name, address=addr, region=region, color=color).to_mongo())
+        mids.append((str(r.inserted_id), name))
+    pids = []
+    for name, brand, size, cat, base in SEED_PRODUCTS:
+        p = Product(key=product_key(name, brand, size), name=name, brand=brand, size=norm_size(size), category=cat)
+        r = await db.products.insert_one(p.to_mongo())
+        pids.append((str(r.inserted_id), base))
+    today = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    offers = []
+    for w in range(5, -1, -1):  # 5 past weeks + current week
+        start = today - timedelta(days=7 * w)
+        end = start + timedelta(days=7) - timedelta(seconds=1)
+        for mi, (mid, mname) in enumerate(mids):
+            fr = await db.flyers.insert_one(Flyer(
+                supermarket_id=mid, supermarket_name=mname, title=f"Ofertas da semana - {mname}", source="exemplo",
+                valid_from=iso(start), valid_until=iso(end), products_count=0, created_at=iso(start)).to_mongo())
+            count = 0
+            for pi, (pid, base) in enumerate(pids):
+                if (pi + mi + w) % 7 == 0:  # not every market has every product
+                    continue
+                factor = 0.86 + (((pi * 7 + mi * 13 + w * 5) % 23) / 100)
+                price = round(base * factor, 2)
+                promo = (pi + mi * 3 + w) % 4 == 0
+                offers.append(Offer(product_id=pid, supermarket_id=mid, flyer_id=str(fr.inserted_id), price=price,
+                                    regular_price=round(price * 1.22, 2) if promo else None, valid_from=iso(start),
+                                    valid_until=iso(end), source="exemplo", updated_at=iso(start)).to_mongo())
+                count += 1
+            await db.flyers.update_one({"_id": fr.inserted_id}, {"$set": {"products_count": count}})
+    await db.offers.insert_many(offers)
+    logger.info("Seeded sample data for %s", CITY)
+
+
+app.include_router(api)
+app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"],
+                   allow_headers=["*"])
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
 
 @app.on_event("startup")
-async def start_index_build():
-    app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
+async def startup():
+    await seed()
+    app.state.index_task = asyncio.create_task(ensure_indexes())
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    app.state.index_task.cancel()  # stop a build still running before its client closes
+    app.state.index_task.cancel()
     with suppress(asyncio.CancelledError):
         await app.state.index_task
     client.close()

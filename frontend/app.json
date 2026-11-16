@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Compra Inteligente",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,14 +9,21 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.cestainteligente.r0w3fi"
+      "bundleIdentifier": "com.emergent.cestainteligente.r0w3fi",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Fotografe encartes para comparar preços",
+        "NSPhotoLibraryUsageDescription": "Escolha fotos de encartes para extrair ofertas"
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000000"
       },
-      "package": "com.emergent.cestainteligente.r0w3fi"
+      "package": "com.emergent.cestainteligente.r0w3fi",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -38,7 +45,15 @@
       "expo-image",
       "expo-secure-store",
       "expo-web-browser",
-      "expo-status-bar"
+      "expo-status-bar",
+      "@react-native-vector-icons/ionicons",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Escolha fotos de encartes para extrair ofertas",
+          "cameraPermission": "Fotografe encartes para comparar preços"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
