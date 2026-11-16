@@ -117,24 +117,26 @@ export default function CompareScreen() {
                     <View style={[styles.rank, i === 0 && styles.rankBest]}>
                       <Text style={[styles.rankText, i === 0 && styles.rankTextBest]}>{i + 1}º</Text>
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.market}>{r.supermarket}</Text>
-                      <Text style={styles.meta}>
+                    <View style={styles.info}>
+                      <Text style={styles.market} numberOfLines={2}>
+                        {r.supermarket}
+                      </Text>
+                      <Text style={styles.meta} numberOfLines={1}>
                         {r.region} · {r.found}/{n} itens
                       </Text>
-                    </View>
-                    <View style={{ alignItems: "flex-end" }}>
-                      <Text testID={`compare-market-total-${i}`} style={styles.total}>
-                        {money(r.total)}
-                      </Text>
-                      {!complete && <Text style={styles.incomplete}>cesta incompleta</Text>}
+                      <View style={styles.totalRow}>
+                        <Text testID={`compare-market-total-${i}`} style={styles.total} numberOfLines={1}>
+                          {money(r.total)}
+                        </Text>
+                        {!complete && <Text style={styles.incomplete}>cesta incompleta</Text>}
+                      </View>
                     </View>
                     <Ionicons name={isOpen ? "chevron-up" : "chevron-down"} size={18} color={colors.muted} />
                   </Pressable>
                   {isOpen && (
                     <View style={styles.lines}>
-                      {r.lines.map((l) => (
-                        <View key={l.name} style={styles.line}>
+                      {r.lines.map((l, li) => (
+                        <View key={`${l.name}-${li}`} style={styles.line}>
                           <Text style={styles.lineName} numberOfLines={1}>
                             {l.quantity}x {l.name}
                           </Text>
@@ -152,8 +154,8 @@ export default function CompareScreen() {
               <View style={styles.mix} testID="best-mix-card">
                 <Text style={styles.mixTitle}>Compra dividida (menor preço por item)</Text>
                 <Text style={styles.mixTotal}>{money(data.best_mix.total)}</Text>
-                {data.best_mix.lines.map((l) => (
-                  <Text key={l.name} style={styles.mixLine} numberOfLines={1}>
+                {data.best_mix.lines.map((l, li) => (
+                  <Text key={`${l.name}-${li}`} style={styles.mixLine} numberOfLines={1}>
                     {l.quantity}x {l.name} — {money(l.unit_price)} no {l.supermarket}
                   </Text>
                 ))}
@@ -187,6 +189,8 @@ const useStyles = makeStyles((c) => ({
   rankTextBest: { color: c.onBrandSecondary },
   market: { fontSize: 16, fontWeight: "800", color: c.onSurface },
   meta: { fontSize: 12, color: c.muted },
+  info: { flex: 1, minWidth: 0, gap: 2 },
+  totalRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 2 },
   total: { fontSize: 18, fontWeight: "900", color: c.onSurface },
   incomplete: { fontSize: 11, color: c.warning, fontWeight: "700" },
   lines: { borderTopWidth: 1, borderTopColor: c.divider, padding: 14, gap: 6 },

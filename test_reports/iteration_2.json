@@ -1,0 +1,28 @@
+{
+  "summary": "Verified Compare tab ranking-card layout fix at 280x600 and 390x844 with 6-item list / 5 markets (all incomplete, Bahamas 3/6). Market names and region/item meta render as normal words: at 280px 'Mineirão Atacarejo', 'Supermercados BH', 'Bahamas Supermercados' wrap cleanly to 2 lines (136px wide text column), 'Bretas'/'Assaí Atacadista' 1 line; region meta 1 line. At 390px all names are 1 line. Total sits under name with 'cesta incompleta' beside it (390) / wrapped below (280). Expanding compare-market-0 shows lines + 'Faltando'. FIX PASSES. New issue found: duplicate React key warning in expanded lines when two list products share a name.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "GET /api/compare", "issue": "results[].lines and best_mix.lines carry only 'name' (no brand/size/product_id), so two different products with the same name (Arroz Branco Tipo 1 Camil vs Tio João) look identical in the UI and can't be keyed uniquely."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Compare expanded lines / best-mix list", "issue": "React error 'Encountered two children with the same key: Arroz Branco Tipo 1' (red LogBox toast in dev) because key={l.name} at compare.tsx:139 and compare.tsx:158. Happens when the list has 2 products with the same name but different brand.", "testID": "compare-market-{i}", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Compare (280px)", "issues": ["'cesta incompleta' wraps onto its own line under the total. That's fine, but the card gets taller (125px vs 107px)."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/seed_compare_list.py", ".screenshots/compare_280.jpg", ".screenshots/compare_390.jpg"],
+  "action_items": [
+    "compare.tsx:139 and :158 - use a unique key (e.g. product_id from backend, or `${l.name}-${idx}`) instead of l.name",
+    "Optionally include brand/size in compare lines (backend + UI) so same-name products can be told apart"
+  ],
+  "critical_code_review_comments": ["Layout fix (info: flex 1, minWidth 0; total moved inside info column with flexWrap row) is correct and fixes the letter-by-letter wrapping at its root."],
+  "updated_files": ["/app/backend/tests/seed_compare_list.py (new helper, test-only)"],
+  "success_rate": {"backend": "N/A", "frontend": "100% for requested layout fix"},
+  "seed_data_creation": "Added 5 list items to teste@compra.com via API, then deleted them by ID. The user's original item (Arroz Branco Tipo 1 Camil x2) was kept.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login returns access_token (not token). Run backend/tests/seed_compare_list.py with EXPO_PUBLIC_BACKEND_URL exported to fill the list. It writes the added IDs to /tmp/added_items.json for cleanup. Catalog has near-duplicate products, e.g. 'Arroz Tipo 1 Camil 5kg'."
+}

@@ -642,14 +642,15 @@ async def compute_comparison(user: User, region: Optional[str]) -> dict:
     for mid, m in mk.items():
         total, found, missing, lines = 0.0, 0, [], []
         for i in linked:
+            label = " ".join(x for x in (i.name, i.brand, i.size) if x)
             o = best.get((i.product_id, mid))
             if o:
                 total += o.price * i.quantity
                 found += 1
-                lines.append({"name": i.name, "quantity": i.quantity, "unit_price": o.price,
+                lines.append({"name": label, "quantity": i.quantity, "unit_price": o.price,
                               "subtotal": round(o.price * i.quantity, 2)})
             else:
-                missing.append(i.name)
+                missing.append(label)
         if found:
             results.append({"supermarket_id": mid, "supermarket": m.name, "region": m.region, "color": m.color,
                             "total": round(total, 2), "found": found, "missing": missing, "lines": lines})
@@ -666,7 +667,7 @@ async def compute_comparison(user: User, region: Optional[str]) -> dict:
         if cands:
             o, m = min(cands, key=lambda c: c[0].price)
             mix_total += o.price * i.quantity
-            mix_lines.append({"name": i.name, "quantity": i.quantity, "supermarket": m.name, "unit_price": o.price})
+            mix_lines.append({"name": " ".join(x for x in (i.name, i.brand, i.size) if x), "quantity": i.quantity, "supermarket": m.name, "unit_price": o.price})
     return {
         "items_count": len(items), "comparable_count": n,
         "unmatched": [i.name for i in items if not i.product_id],
