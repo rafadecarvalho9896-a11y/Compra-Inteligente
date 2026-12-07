@@ -30,6 +30,7 @@ client = AsyncIOMotorClient(os.environ["MONGO_URL"])
 db = client[os.environ["DB_NAME"]]
 JWT_SECRET = os.environ["JWT_SECRET"]
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 CITY = "Juiz de Fora - MG"
 logger = logging.getLogger(__name__)
 
@@ -498,6 +499,58 @@ def parse_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
+async def extract_flyer_text(raw: bytes, content_type: str) -> str:
+    """Lê o encarte com IA e devolve o texto (JSON) da extração.
+
+    Prioridade: chave própria do Gemini (GEMINI_API_KEY, chamada direta à
+    API do Google — é o caminho de produção); senão, a chave universal da
+    Emergent, quando o pacote emergentintegrations está disponível
+    (ambiente de desenvolvimento).
+    """
+    if GEMINI_API_KEY:
+        import httpx
+
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": EXTRACT_PROMPT},
+                    {"inline_data": {
+                        "mime_type": content_type or "image/jpeg",
+                        "data": base64.b64encode(raw).decode(),
+                    }},
+                ],
+            }],
+            "generationConfig": {"response_mime_type": "application/json"},
+        }
+        async with httpx.AsyncClient(timeout=120) as http:
+            resp = await http.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                headers={"x-goog-api-key": GEMINI_API_KEY,
+                         "Content-Type": "application/json"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        parts = data["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text", "") for p in parts)
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
+    try:
+        from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
+    except ImportError:
+        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
+    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"flyer-{uuid.uuid4()}",
+                   system_message="Extraia produtos e preços de encartes.").with_model("gemini", "gemini-3-flash-preview")
+    text = ""
+    async for ev in chat.stream_message(UserMessage(text=EXTRACT_PROMPT, file_contents=[
+            ImageContent(image_base64=base64.b64encode(raw).decode())])):
+        if isinstance(ev, TextDelta):
+            text += ev.content
+        elif isinstance(ev, StreamDone):
+            break
+    return text
+
+
 @api.post("/flyers/upload")
 async def upload_flyer(
     supermarket_id: str = Form(...),
@@ -515,23 +568,11 @@ async def upload_flyer(
         raise HTTPException(400, "Imagem vazia")
     if len(raw) > 12 * 1024 * 1024:
         raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
-    if not EMERGENT_LLM_KEY:
-        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
     try:
-        from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
-    except ImportError:
-        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
-    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"flyer-{uuid.uuid4()}",
-                   system_message="Extraia produtos e preços de encartes.").with_model("gemini", "gemini-3-flash-preview")
-    text = ""
-    try:
-        async for ev in chat.stream_message(UserMessage(text=EXTRACT_PROMPT, file_contents=[
-                ImageContent(image_base64=base64.b64encode(raw).decode())])):
-            if isinstance(ev, TextDelta):
-                text += ev.content
-            elif isinstance(ev, StreamDone):
-                break
+        text = await extract_flyer_text(raw, image.content_type or "image/jpeg")
         items = parse_json(text).get("products", [])
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("IA extraction failed: %s", exc)
         raise HTTPException(502, "Não foi possível ler o encarte. Tente uma foto mais nítida.")
