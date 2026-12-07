@@ -5,7 +5,8 @@ import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, money } from "@/src/api";
+import { useActiveListId } from "@/src/active-list";
+import { api, invalidateListQueries, money } from "@/src/api";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Button, Chips, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -20,6 +21,7 @@ export default function AddItem() {
   const { colors } = useTheme();
   const toast = useToast();
   const qc = useQueryClient();
+  const activeListId = useActiveListId();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
@@ -33,9 +35,8 @@ export default function AddItem() {
 
   const add = async (body: object, label: string) => {
     try {
-      await api("/list/items", { method: "POST", body });
-      qc.invalidateQueries({ queryKey: ["/list"] });
-      qc.invalidateQueries({ queryKey: ["/dashboard"] });
+      await api(activeListId ? `/list/items?list_id=${activeListId}` : "/list/items", { method: "POST", body });
+      invalidateListQueries(qc);
       toast(`${label} adicionado à lista`);
     } catch (e: any) {
       toast(e.message, "error");

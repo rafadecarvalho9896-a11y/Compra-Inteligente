@@ -1,12 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { FlatList, Pressable, RefreshControl, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, money } from "@/src/api";
+import { getActiveListId, setActiveListId } from "@/src/active-list";
+import { api, invalidateListQueries, money, withList, type MarketPrice, type ShoppingListSummary } from "@/src/api";
 import { ScreenHeader } from "@/src/components/screen-header";
-import { Button, Empty, Ionicons, Loading } from "@/src/components/ui";
+import { Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
 import { makeStyles, useTheme } from "@/src/theme";
@@ -14,6 +16,7 @@ import { useToast } from "@/src/toast";
 
 export type Item = {
   id: string;
+  list_id: string | null;
   product_id: string | null;
   name: string;
   brand: string;
@@ -22,6 +25,7 @@ export type Item = {
   checked: boolean;
   best_price: number | null;
   best_market: string | null;
+  prices: MarketPrice[];
 };
 
 export default function ListScreen() {
@@ -31,23 +35,94 @@ export default function ListScreen() {
   const { colors } = useTheme();
   const toast = useToast();
   const qc = useQueryClient();
-  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>("/list");
+
+  const listsQ = useApi<ShoppingListSummary[]>("/lists");
+  const lists = listsQ.data ?? [];
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [storedLoaded, setStoredLoaded] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<"create" | "rename" | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
+
+  useEffect(() => {
+    getActiveListId().then((v) => {
+      setActiveId(v);
+      setStoredLoaded(true);
+    });
+  }, []);
+
+  const activeList = lists.find((l) => l.id === activeId) ?? lists[0] ?? null;
+
+  // Se a lista salva não existe mais (foi excluída), volta para a primeira da conta.
+  useEffect(() => {
+    if (storedLoaded && activeList && activeList.id !== activeId) {
+      setActiveId(activeList.id);
+      setActiveListId(activeList.id);
+    }
+  }, [storedLoaded, activeList, activeId]);
+
+  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>(
+    withList("/list", activeList?.id),
+    !!activeList,
+  );
 
   const mutate = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
-      await qc.invalidateQueries({ queryKey: ["/list"] });
+      invalidateListQueries(qc);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
+  const switchList = (id: string | null) => {
+    setActiveId(id);
+    setActiveListId(id);
+    setExpandedId(null);
+    setEditing(null);
+  };
+
+  const saveListName = async () => {
+    const name = nameDraft.trim();
+    if (!name) return toast("Informe o nome da lista", "error");
+    try {
+      if (editing === "create") {
+        const created = await api<ShoppingListSummary>("/lists", { method: "POST", body: { name } });
+        toast(`Lista “${name}” criada`);
+        await listsQ.refetch();
+        switchList(created.id);
+      } else if (editing === "rename" && activeList) {
+        await api(`/lists/${activeList.id}`, { method: "PATCH", body: { name } });
+        toast("Lista renomeada");
+        invalidateListQueries(qc);
+      }
+      setEditing(null);
+      setNameDraft("");
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
+  const removeList = async () => {
+    if (!activeList) return;
+    try {
+      await api(`/lists/${activeList.id}`, { method: "DELETE" });
+      toast(`Lista “${activeList.name}” excluída`);
+      setActiveId(null);
+      setActiveListId(null);
+      invalidateListQueries(qc);
     } catch (e: any) {
       toast(e.message, "error");
     }
   };
 
   const estimate = (data ?? []).reduce((s, i) => s + (i.best_price ?? 0) * i.quantity, 0);
+  const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
 
   return (
     <View style={styles.root}>
       <ScreenHeader
-        title="Minha lista"
+        title={activeList?.name ?? "Minha lista"}
         subtitle={`${data?.length ?? 0} itens · melhor cenário ${money(estimate)}`}
         right={
           <Pressable testID="list-add-button" onPress={() => router.push("/add-item")} style={styles.addBtn}>
@@ -55,74 +130,174 @@ export default function ListScreen() {
           </Pressable>
         }
       />
-      {isLoading ? (
+      {lists.length > 0 && (
+        <Chips
+          options={lists.map((l) => ({ label: l.name, value: l.id as string | null }))}
+          value={activeList?.id ?? null}
+          onChange={switchList}
+          testIDPrefix="list-selector-chip"
+        />
+      )}
+      <View style={styles.listActions}>
+        <Pressable
+          testID="list-create-button"
+          onPress={() => {
+            setEditing("create");
+            setNameDraft("");
+          }}
+        >
+          <Text style={styles.actionText}>+ Nova lista</Text>
+        </Pressable>
+        {activeList && (
+          <Pressable
+            testID="list-rename-button"
+            onPress={() => {
+              setEditing("rename");
+              setNameDraft(activeList.name);
+            }}
+          >
+            <Text style={styles.actionText}>Renomear</Text>
+          </Pressable>
+        )}
+        {activeList && lists.length > 1 && (
+          <Pressable testID="list-delete-button" onPress={removeList}>
+            <Text style={[styles.actionText, { color: colors.warning }]}>Excluir</Text>
+          </Pressable>
+        )}
+      </View>
+      {editing && (
+        <View style={styles.editRow}>
+          <TextInput
+            testID="list-name-input"
+            value={nameDraft}
+            onChangeText={setNameDraft}
+            placeholder={editing === "create" ? "Nome da nova lista" : "Novo nome da lista"}
+            placeholderTextColor={colors.muted}
+            style={styles.editInput}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={saveListName}
+          />
+          <Pressable testID="list-name-save-button" onPress={saveListName} style={styles.editSave}>
+            <Text style={styles.editSaveText}>Salvar</Text>
+          </Pressable>
+          <Pressable
+            testID="list-name-cancel-button"
+            onPress={() => {
+              setEditing(null);
+              setNameDraft("");
+            }}
+            style={styles.editCancel}
+          >
+            <Text style={styles.actionText}>Cancelar</Text>
+          </Pressable>
+        </View>
+      )}
+      {activeList && activeList.items_count > 0 && (
+        <View style={styles.progressWrap} testID="list-progress">
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${pct}%` }]} />
+          </View>
+          <Text style={styles.progressText}>
+            {activeList.checked_count} de {activeList.items_count} comprados
+          </Text>
+        </View>
+      )}
+      {isLoading || listsQ.isLoading ? (
         <Loading />
       ) : (
         <FlatList
           data={data}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomChrome + 24, gap: 8, flexGrow: 1 }}
-          refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); }} tintColor={colors.brandSecondary} />}
+          refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); listsQ.refetch(); }} tintColor={colors.brandSecondary} />}
           ListEmptyComponent={
             <Empty icon="cart-outline" title="Sua lista está vazia" text="Adicione produtos com marca e tamanho para comparar preços entre os mercados.">
               <Button testID="empty-add-item-button" title="Adicionar produto" icon="add" onPress={() => router.push("/add-item")} />
             </Empty>
           }
-          renderItem={({ item, index }) => (
-            <Animated.View entering={FadeInDown.delay(index * 40)} style={[styles.row, item.checked && { opacity: 0.55 }]}>
-              <Pressable
-                testID={`list-item-check-${index}`}
-                hitSlop={8}
-                onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }))}
-                style={[styles.check, item.checked && styles.checkOn]}
-              >
-                {item.checked && <Ionicons name="checkmark" size={18} color={colors.onBrandPrimary} />}
-              </Pressable>
-              <Pressable
-                style={{ flex: 1 }}
-                disabled={!item.product_id}
-                onPress={() => router.push(`/product/${item.product_id}`)}
-                testID={`list-item-open-${index}`}
-              >
-                <Text style={[styles.name, item.checked && styles.strike]} numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text style={styles.meta} numberOfLines={1}>
-                  {[item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
-                </Text>
-                {item.best_price != null ? (
-                  <Text style={styles.best} numberOfLines={1}>
-                    {money(item.best_price)} no {item.best_market}
-                  </Text>
-                ) : (
-                  <Text style={styles.noPrice}>Sem oferta vigente encontrada</Text>
+          renderItem={({ item, index }) => {
+            const expanded = expandedId === item.id;
+            return (
+              <Animated.View entering={FadeInDown.delay(index * 40)} style={[styles.row, item.checked && { opacity: 0.55 }]}>
+                <View style={styles.rowMain}>
+                  <Pressable
+                    testID={`list-item-check-${index}`}
+                    hitSlop={8}
+                    onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }))}
+                    style={[styles.check, item.checked && styles.checkOn]}
+                  >
+                    {item.checked && <Ionicons name="checkmark" size={18} color={colors.onBrandPrimary} />}
+                  </Pressable>
+                  <View style={{ flex: 1 }}>
+                    <Pressable
+                      disabled={!item.product_id}
+                      onPress={() => router.push(`/product/${item.product_id}`)}
+                      testID={`list-item-open-${index}`}
+                    >
+                      <Text style={[styles.name, item.checked && styles.strike]} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <Text style={styles.meta} numberOfLines={1}>
+                        {[item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
+                      </Text>
+                    </Pressable>
+                    {item.best_price != null ? (
+                      item.prices && item.prices.length > 1 ? (
+                        <Pressable testID={`list-item-prices-${index}`} onPress={() => setExpandedId(expanded ? null : item.id)} hitSlop={4}>
+                          <Text style={styles.best} numberOfLines={1}>
+                            {money(item.best_price)} no {item.best_market} · ver preços em {item.prices.length} mercados
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Text style={styles.best} numberOfLines={1}>
+                          {money(item.best_price)} no {item.best_market}
+                        </Text>
+                      )
+                    ) : (
+                      <Text style={styles.noPrice}>Sem oferta vigente encontrada</Text>
+                    )}
+                  </View>
+                  <View style={styles.qty}>
+                    <Pressable
+                      testID={`list-item-dec-${index}`}
+                      style={styles.qBtn}
+                      onPress={() =>
+                        item.quantity > 1
+                          ? mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }))
+                          : mutate(() => api(`/list/items/${item.id}`, { method: "DELETE" }))
+                      }
+                    >
+                      <Ionicons name={item.quantity > 1 ? "remove" : "trash-outline"} size={18} color={colors.brandPrimary} />
+                    </Pressable>
+                    <Text testID={`list-item-qty-${index}`} style={styles.qText}>
+                      {item.quantity}
+                    </Text>
+                    <Pressable
+                      testID={`list-item-inc-${index}`}
+                      style={styles.qBtn}
+                      onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }))}
+                    >
+                      <Ionicons name="add" size={18} color={colors.brandPrimary} />
+                    </Pressable>
+                  </View>
+                </View>
+                {expanded && item.prices && item.prices.length > 0 && (
+                  <View style={styles.prices} testID={`list-item-prices-detail-${index}`}>
+                    {item.prices.map((p, pi) => (
+                      <View key={p.supermarket_id} style={styles.priceLine}>
+                        <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={1}>
+                          {p.supermarket}
+                          {pi === 0 ? " · menor preço" : ""}
+                        </Text>
+                        <Text style={[styles.priceVal, pi === 0 && styles.priceBest]}>{money(p.price)}</Text>
+                      </View>
+                    ))}
+                  </View>
                 )}
-              </Pressable>
-              <View style={styles.qty}>
-                <Pressable
-                  testID={`list-item-dec-${index}`}
-                  style={styles.qBtn}
-                  onPress={() =>
-                    item.quantity > 1
-                      ? mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }))
-                      : mutate(() => api(`/list/items/${item.id}`, { method: "DELETE" }))
-                  }
-                >
-                  <Ionicons name={item.quantity > 1 ? "remove" : "trash-outline"} size={18} color={colors.brandPrimary} />
-                </Pressable>
-                <Text testID={`list-item-qty-${index}`} style={styles.qText}>
-                  {item.quantity}
-                </Text>
-                <Pressable
-                  testID={`list-item-inc-${index}`}
-                  style={styles.qBtn}
-                  onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }))}
-                >
-                  <Ionicons name="add" size={18} color={colors.brandPrimary} />
-                </Pressable>
-              </View>
-            </Animated.View>
-          )}
+              </Animated.View>
+            );
+          }}
           ListFooterComponent={
             data && data.length > 0 ? (
               <View style={{ marginTop: 8 }}>
@@ -146,16 +321,35 @@ const useStyles = makeStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  listActions: { flexDirection: "row", gap: 16, paddingHorizontal: 16, paddingBottom: 8, alignItems: "center" },
+  actionText: { fontSize: 13, fontWeight: "700", color: c.brandPrimary },
+  editRow: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 10, alignItems: "center" },
+  editInput: {
+    flex: 1,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: c.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: c.border,
+    paddingHorizontal: 12,
+    color: c.onSurface,
+    fontSize: 15,
+  },
+  editSave: { height: 44, paddingHorizontal: 16, borderRadius: 12, backgroundColor: c.brandPrimary, justifyContent: "center" },
+  editSaveText: { color: c.onBrandPrimary, fontWeight: "800" },
+  editCancel: { height: 44, paddingHorizontal: 8, justifyContent: "center" },
+  progressWrap: { paddingHorizontal: 16, paddingBottom: 10, gap: 6 },
+  progressTrack: { height: 8, borderRadius: 4, backgroundColor: c.surfaceTertiary, overflow: "hidden" },
+  progressFill: { height: "100%", borderRadius: 4, backgroundColor: c.brandSecondary },
+  progressText: { fontSize: 12, fontWeight: "700", color: c.muted },
   row: {
     backgroundColor: c.surfaceSecondary,
     borderRadius: 16,
     padding: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
     borderWidth: 1,
     borderColor: c.border,
   },
+  rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
   check: {
     width: 28,
     height: 28,
@@ -174,4 +368,9 @@ const useStyles = makeStyles((c) => ({
   qty: { flexDirection: "row", alignItems: "center", backgroundColor: c.brandTertiary, borderRadius: 12 },
   qBtn: { width: 36, height: 40, alignItems: "center", justifyContent: "center" },
   qText: { minWidth: 20, textAlign: "center", fontWeight: "900", color: c.onBrandTertiary },
+  prices: { marginTop: 10, borderTopWidth: 1, borderTopColor: c.divider, paddingTop: 8, gap: 4 },
+  priceLine: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  priceMarket: { flex: 1, fontSize: 13, color: c.onSurfaceSecondary },
+  priceVal: { fontSize: 13, fontWeight: "700", color: c.onSurface },
+  priceBest: { color: c.brandSecondary, fontWeight: "800" },
 }));
