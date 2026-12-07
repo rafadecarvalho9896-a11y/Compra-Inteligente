@@ -5,7 +5,8 @@ import { Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, money, shortDate } from "@/src/api";
+import { useActiveListId } from "@/src/active-list";
+import { api, invalidateListQueries, money, shortDate } from "@/src/api";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Loading, PressableScale } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -30,13 +31,17 @@ export default function ProductScreen() {
   const { colors } = useTheme();
   const toast = useToast();
   const qc = useQueryClient();
+  const activeListId = useActiveListId();
   const { data, isLoading } = useApi<Detail>(`/products/${id}`);
   const [target, setTarget] = useState("");
 
   const addToList = async () => {
     try {
-      await api("/list/items", { method: "POST", body: { product_id: id, quantity: 1 } });
-      qc.invalidateQueries({ queryKey: ["/list"] });
+      await api(activeListId ? `/list/items?list_id=${activeListId}` : "/list/items", {
+        method: "POST",
+        body: { product_id: id, quantity: 1 },
+      });
+      invalidateListQueries(qc);
       toast("Adicionado à lista");
     } catch (e: any) {
       toast(e.message, "error");

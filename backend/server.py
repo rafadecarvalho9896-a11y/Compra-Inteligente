@@ -47,7 +47,11 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("product_id", ASCENDING), ("valid_until", DESCENDING)], name="product_valid"),
         IndexModel([("supermarket_id", ASCENDING)], name="market"),
     ],
-    "list_items": [IndexModel([("user_id", ASCENDING)], name="user")],
+    "list_items": [
+        IndexModel([("user_id", ASCENDING)], name="user"),
+        IndexModel([("user_id", ASCENDING), ("list_id", ASCENDING)], name="user_list"),
+    ],
+    "shopping_lists": [IndexModel([("user_id", ASCENDING)], name="user")],
     "comparisons": [IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created")],
     "alerts": [IndexModel([("user_id", ASCENDING)], name="user")],
 }
@@ -146,8 +150,15 @@ class Offer(BaseDocument):
     updated_at: str = Field(default_factory=lambda: iso(now()))
 
 
+class ShoppingList(BaseDocument):
+    user_id: str
+    name: str
+    created_at: str = Field(default_factory=lambda: iso(now()))
+
+
 class ListItem(BaseDocument):
     user_id: str
+    list_id: Optional[str] = None
     product_id: Optional[str] = None
     name: str
     brand: str = ""
@@ -159,6 +170,7 @@ class ListItem(BaseDocument):
 
 class Comparison(BaseDocument):
     user_id: str
+    list_id: Optional[str] = None
     created_at: str = Field(default_factory=lambda: iso(now()))
     items_count: int
     best_market: Optional[str] = None
@@ -544,7 +556,97 @@ async def flyer_detail(fid: str, user: User = Depends(current_user)):
     return {**Flyer.from_mongo(d).out(), "items": sorted(items, key=lambda x: x["name"])}
 
 
-# ---------------- Shopping list ----------------
+# ---------------- Shopping lists ----------------
+async def ensure_default_list(user_id: str) -> ShoppingList:
+    """Garante a lista padrão "Minha lista" e adota os itens antigos (sem list_id) nela."""
+    doc = await db.shopping_lists.find_one({"user_id": user_id}, sort=[("created_at", 1)])
+    if doc:
+        default = ShoppingList.from_mongo(doc)
+    else:
+        default = ShoppingList(user_id=user_id, name="Minha lista")
+        res = await db.shopping_lists.insert_one(default.to_mongo())
+        default.id = str(res.inserted_id)
+    await db.list_items.update_many({"user_id": user_id, "list_id": None}, {"$set": {"list_id": default.id}})
+    return default
+
+
+async def resolve_list_id(user: User, list_id: Optional[str]) -> str:
+    """Sem list_id → lista padrão. Com list_id → valida que a lista é do usuário."""
+    if list_id:
+        if not ObjectId.is_valid(list_id):
+            raise HTTPException(404, "Lista não encontrada")
+        doc = await db.shopping_lists.find_one({"_id": ObjectId(list_id), "user_id": user.id})
+        if not doc:
+            raise HTTPException(404, "Lista não encontrada")
+        return list_id
+    return (await ensure_default_list(user.id)).id
+
+
+async def list_summary(lst: ShoppingList) -> dict:
+    items = [ListItem.from_mongo(d) for d in
+             await db.list_items.find({"user_id": lst.user_id, "list_id": lst.id}).to_list(500)]
+    pids = [i.product_id for i in items if i.product_id]
+    cur = cheapest_by_product_market(await current_offers(pids))
+    total = 0.0
+    for i in items:
+        if i.product_id:
+            prices = [o.price for (pid, _), o in cur.items() if pid == i.product_id]
+            if prices:
+                total += min(prices) * i.quantity
+    return {**lst.out(), "items_count": len(items),
+            "checked_count": sum(1 for i in items if i.checked),
+            "estimated_total": round(total, 2)}
+
+
+class ListCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@api.get("/lists")
+async def get_lists(user: User = Depends(current_user)):
+    await ensure_default_list(user.id)
+    docs = await db.shopping_lists.find({"user_id": user.id}).sort("created_at", 1).to_list(100)
+    return [await list_summary(ShoppingList.from_mongo(d)) for d in docs]
+
+
+@api.post("/lists", status_code=201)
+async def create_list(data: ListCreateIn, user: User = Depends(current_user)):
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(400, "Informe o nome da lista")
+    await ensure_default_list(user.id)
+    lst = ShoppingList(user_id=user.id, name=name)
+    res = await db.shopping_lists.insert_one(lst.to_mongo())
+    lst.id = str(res.inserted_id)
+    return await list_summary(lst)
+
+
+@api.patch("/lists/{lid}")
+async def rename_list(lid: str, data: ListCreateIn, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(lid):
+        raise HTTPException(404, "Lista não encontrada")
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(400, "Informe o nome da lista")
+    res = await db.shopping_lists.find_one_and_update(
+        {"_id": ObjectId(lid), "user_id": user.id}, {"$set": {"name": name}}, return_document=True)
+    if not res:
+        raise HTTPException(404, "Lista não encontrada")
+    return await list_summary(ShoppingList.from_mongo(res))
+
+
+@api.delete("/lists/{lid}")
+async def delete_list(lid: str, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(lid):
+        raise HTTPException(404, "Lista não encontrada")
+    res = await db.shopping_lists.delete_one({"_id": ObjectId(lid), "user_id": user.id})
+    if not res.deleted_count:
+        raise HTTPException(404, "Lista não encontrada")
+    await db.list_items.delete_many({"user_id": user.id, "list_id": lid})
+    return {"ok": True}
+
+
+# ---------------- Shopping list items ----------------
 class ListItemIn(BaseModel):
     product_id: Optional[str] = None
     name: Optional[str] = None
@@ -559,35 +661,43 @@ class ListItemPatch(BaseModel):
 
 
 @api.get("/list")
-async def get_list(user: User = Depends(current_user)):
-    items = [ListItem.from_mongo(d) for d in await db.list_items.find({"user_id": user.id}).sort("created_at", 1).to_list(500)]
+async def get_list(list_id: Optional[str] = None, user: User = Depends(current_user)):
+    lid = await resolve_list_id(user, list_id)
+    items = [ListItem.from_mongo(d) for d in
+             await db.list_items.find({"user_id": user.id, "list_id": lid}).sort("created_at", 1).to_list(500)]
     pids = [i.product_id for i in items if i.product_id]
-    cur = await current_offers(pids)
+    cur = cheapest_by_product_market(await current_offers(pids))
     mk = await markets_map()
     out = []
     for i in items:
-        po = [o for o in cur if o.product_id == i.product_id]
-        b = min(po, key=lambda o: o.price) if po else None
-        out.append({**i.out(), "best_price": b.price if b else None,
-                    "best_market": mk[b.supermarket_id].name if b and b.supermarket_id in mk else None})
+        prices = sorted(
+            ({"supermarket_id": mid, "supermarket": mk[mid].name, "price": o.price}
+             for (pid, mid), o in cur.items() if pid == i.product_id and mid in mk),
+            key=lambda x: x["price"])
+        b = prices[0] if prices else None
+        out.append({**i.out(), "best_price": b["price"] if b else None,
+                    "best_market": b["supermarket"] if b else None,
+                    "prices": prices})
     return out
 
 
 @api.post("/list/items", status_code=201)
-async def add_item(data: ListItemIn, user: User = Depends(current_user)):
+async def add_item(data: ListItemIn, list_id: Optional[str] = None, user: User = Depends(current_user)):
+    lid = await resolve_list_id(user, list_id)
     if data.product_id:
         if not ObjectId.is_valid(data.product_id):
             raise HTTPException(400, "Produto inválido")
         p = await db.products.find_one({"_id": ObjectId(data.product_id)})
         if not p:
             raise HTTPException(404, "Produto não encontrado")
-        existing = await db.list_items.find_one({"user_id": user.id, "product_id": data.product_id})
+        existing = await db.list_items.find_one(
+            {"user_id": user.id, "product_id": data.product_id, "list_id": lid})
         if existing:
             await db.list_items.update_one({"_id": existing["_id"]}, {"$inc": {"quantity": data.quantity}})
             return ListItem.from_mongo(await db.list_items.find_one({"_id": existing["_id"]})).out()
         prod = Product.from_mongo(p)
-        item = ListItem(user_id=user.id, product_id=prod.id, name=prod.name, brand=prod.brand, size=prod.size,
-                        quantity=data.quantity)
+        item = ListItem(user_id=user.id, list_id=lid, product_id=prod.id, name=prod.name, brand=prod.brand,
+                        size=prod.size, quantity=data.quantity)
     else:
         if not (data.name or "").strip():
             raise HTTPException(400, "Informe o nome do produto")
@@ -595,8 +705,8 @@ async def add_item(data: ListItemIn, user: User = Depends(current_user)):
         p = await db.products.find_one({"key": product_key(data.name, data.brand, data.size)})
         if p:
             pid = str(p["_id"])
-        item = ListItem(user_id=user.id, product_id=pid, name=data.name.strip(), brand=data.brand.strip(),
-                        size=data.size.strip(), quantity=data.quantity)
+        item = ListItem(user_id=user.id, list_id=lid, product_id=pid, name=data.name.strip(),
+                        brand=data.brand.strip(), size=data.size.strip(), quantity=data.quantity)
     res = await db.list_items.insert_one(item.to_mongo())
     item.id = str(res.inserted_id)
     return item.out()
@@ -625,14 +735,17 @@ async def delete_item(iid: str, user: User = Depends(current_user)):
 
 
 @api.delete("/list")
-async def clear_list(user: User = Depends(current_user)):
-    await db.list_items.delete_many({"user_id": user.id})
+async def clear_list(list_id: Optional[str] = None, user: User = Depends(current_user)):
+    lid = await resolve_list_id(user, list_id)
+    await db.list_items.delete_many({"user_id": user.id, "list_id": lid})
     return {"ok": True}
 
 
 # ---------------- Basket comparison ----------------
-async def compute_comparison(user: User, region: Optional[str]) -> dict:
-    items = [ListItem.from_mongo(d) for d in await db.list_items.find({"user_id": user.id}).to_list(500)]
+async def compute_comparison(user: User, region: Optional[str], list_id: Optional[str] = None) -> dict:
+    lid = await resolve_list_id(user, list_id)
+    items = [ListItem.from_mongo(d) for d in
+             await db.list_items.find({"user_id": user.id, "list_id": lid}).to_list(500)]
     linked = [i for i in items if i.product_id]
     mk = await markets_map()
     if region:
@@ -681,16 +794,18 @@ async def compute_comparison(user: User, region: Optional[str]) -> dict:
 
 
 @api.get("/compare")
-async def compare(region: Optional[str] = None, user: User = Depends(current_user)):
-    return await compute_comparison(user, region)
+async def compare(region: Optional[str] = None, list_id: Optional[str] = None, user: User = Depends(current_user)):
+    return await compute_comparison(user, region, list_id)
 
 
 @api.post("/compare/save", status_code=201)
-async def save_compare(region: Optional[str] = None, user: User = Depends(current_user)):
-    c = await compute_comparison(user, region)
+async def save_compare(region: Optional[str] = None, list_id: Optional[str] = None,
+                       user: User = Depends(current_user)):
+    lid = await resolve_list_id(user, list_id)
+    c = await compute_comparison(user, region, lid)
     if not c["results"]:
         raise HTTPException(400, "Nada para comparar ainda")
-    comp = Comparison(user_id=user.id, items_count=c["items_count"], best_market=c["best_market"],
+    comp = Comparison(user_id=user.id, list_id=lid, items_count=c["items_count"], best_market=c["best_market"],
                       best_total=c["best_total"], worst_total=c["worst_total"], savings=c["savings"],
                       results=[{k: r[k] for k in ("supermarket", "total", "found")} for r in c["results"]])
     res = await db.comparisons.insert_one(comp.to_mongo())

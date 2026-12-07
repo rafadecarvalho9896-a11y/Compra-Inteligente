@@ -5,6 +5,7 @@ import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native"
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useActiveListId } from "@/src/active-list";
 import { api, money } from "@/src/api";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
@@ -42,10 +43,14 @@ export default function CompareScreen() {
   const toast = useToast();
   const qc = useQueryClient();
   const regions = useRegions();
+  const activeListId = useActiveListId();
   const [region, setRegion] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const qs = region ? `?region=${encodeURIComponent(region)}` : "";
+  const params = new URLSearchParams();
+  if (region) params.set("region", region);
+  if (activeListId) params.set("list_id", activeListId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   const { data, isLoading, refetch, isRefetching } = useApi<Comp>(`/compare${qs}`);
 
   const save = async () => {
