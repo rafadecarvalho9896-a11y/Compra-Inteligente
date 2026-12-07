@@ -514,25 +514,42 @@ async def extract_flyer_text(raw: bytes, content_type: str) -> str:
             "contents": [{
                 "parts": [
                     {"text": EXTRACT_PROMPT},
-                    {"inline_data": {
-                        "mime_type": content_type or "image/jpeg",
+                    {"inlineData": {
+                        "mimeType": content_type or "image/jpeg",
                         "data": base64.b64encode(raw).decode(),
                     }},
                 ],
             }],
-            "generationConfig": {"response_mime_type": "application/json"},
+            "generationConfig": {"responseMimeType": "application/json"},
         }
+        # A chave vai como parâmetro da URL (mesmo formato da listagem de
+        # modelos, que funciona com as chaves novas do AI Studio) e há
+        # fallback de modelos: nem todo projeto enxerga os mesmos nomes.
+        models = ["gemini-2.5-flash", "gemini-flash-latest",
+                  "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
         async with httpx.AsyncClient(timeout=120) as http:
-            resp = await http.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-                headers={"x-goog-api-key": GEMINI_API_KEY,
-                         "Content-Type": "application/json"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        parts = data["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in parts)
+            last_exc: Exception | None = None
+            for model in models:
+                resp = await http.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    params={"key": GEMINI_API_KEY},
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                )
+                if resp.status_code == 404:
+                    logger.warning("Gemini model %s not found for this key; trying next", model)
+                    last_exc = httpx.HTTPStatusError(
+                        f"404 model {model}", request=resp.request, response=resp)
+                    continue
+                if resp.status_code >= 400:
+                    logger.error("Gemini API error %s: %s",
+                                 resp.status_code, resp.text[:300])
+                resp.raise_for_status()
+                data = resp.json()
+                parts = data["candidates"][0]["content"]["parts"]
+                return "".join(p.get("text", "") for p in parts)
+            assert last_exc is not None
+            raise last_exc
     if not EMERGENT_LLM_KEY:
         raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
     try:
