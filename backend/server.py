@@ -23,15 +23,13 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel
 from starlette.middleware.cors import CORSMiddleware
 
-from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
-
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 client = AsyncIOMotorClient(os.environ["MONGO_URL"])
 db = client[os.environ["DB_NAME"]]
 JWT_SECRET = os.environ["JWT_SECRET"]
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 CITY = "Juiz de Fora - MG"
 logger = logging.getLogger(__name__)
 
@@ -487,6 +485,12 @@ async def upload_flyer(
         raise HTTPException(400, "Imagem vazia")
     if len(raw) > 12 * 1024 * 1024:
         raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
+    try:
+        from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
+    except ImportError:
+        raise HTTPException(503, "Leitura de encartes por IA não configurada neste servidor")
     chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"flyer-{uuid.uuid4()}",
                    system_message="Extraia produtos e preços de encartes.").with_model("gemini", "gemini-3-flash-preview")
     text = ""

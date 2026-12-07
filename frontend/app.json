@@ -1,15 +1,15 @@
 {
   "expo": {
     "name": "Compra Inteligente",
-    "slug": "frontend",
+    "slug": "compra-inteligente",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
+    "scheme": "comprainteligente",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.cestainteligente.r0w3fi",
+      "bundleIdentifier": "com.rafaelcarvalho.comprainteligente",
       "infoPlist": {
         "NSCameraUsageDescription": "Fotografe encartes para comparar preços",
         "NSPhotoLibraryUsageDescription": "Escolha fotos de encartes para extrair ofertas"
@@ -20,7 +20,7 @@
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000000"
       },
-      "package": "com.emergent.cestainteligente.r0w3fi",
+      "package": "com.rafaelcarvalho.comprainteligente",
       "permissions": [
         "android.permission.CAMERA"
       ]
