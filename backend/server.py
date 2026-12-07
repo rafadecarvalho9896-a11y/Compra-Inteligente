@@ -522,32 +522,42 @@ async def extract_flyer_text(raw: bytes, content_type: str) -> str:
             }],
             "generationConfig": {"responseMimeType": "application/json"},
         }
-        # A chave vai como parâmetro da URL (mesmo formato da listagem de
-        # modelos, que funciona com as chaves novas do AI Studio) e há
-        # fallback de modelos: nem todo projeto enxerga os mesmos nomes.
-        models = ["gemini-2.5-flash", "gemini-flash-latest",
-                  "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
-        async with httpx.AsyncClient(timeout=120) as http:
+        # A chave vai no cabeçalho x-goog-api-key (nunca na URL, para não
+        # vazar nos logs do httpx). Há fallback de modelos com retentativa:
+        # nem todo projeto enxerga os mesmos nomes (404) e o nível gratuito
+        # às vezes responde 503 por alta demanda.
+        models = ["gemini-flash-latest", "gemini-3-flash-preview",
+                  "gemini-2.5-flash-lite", "gemini-3.5-flash"]
+        async with httpx.AsyncClient(timeout=60) as http:
             last_exc: Exception | None = None
             for model in models:
-                resp = await http.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    params={"key": GEMINI_API_KEY},
-                    headers={"Content-Type": "application/json"},
-                    json=payload,
-                )
-                if resp.status_code == 404:
-                    logger.warning("Gemini model %s not found for this key; trying next", model)
-                    last_exc = httpx.HTTPStatusError(
-                        f"404 model {model}", request=resp.request, response=resp)
-                    continue
-                if resp.status_code >= 400:
-                    logger.error("Gemini API error %s: %s",
-                                 resp.status_code, resp.text[:300])
-                resp.raise_for_status()
-                data = resp.json()
-                parts = data["candidates"][0]["content"]["parts"]
-                return "".join(p.get("text", "") for p in parts)
+                for attempt in range(2):
+                    resp = await http.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                        headers={"x-goog-api-key": GEMINI_API_KEY,
+                                 "Content-Type": "application/json"},
+                        json=payload,
+                    )
+                    if resp.status_code == 404:
+                        logger.warning("Gemini model %s not found for this key; trying next", model)
+                        last_exc = httpx.HTTPStatusError(
+                            f"404 model {model}", request=resp.request, response=resp)
+                        break
+                    if resp.status_code in (429, 503) and attempt == 0:
+                        logger.warning("Gemini model %s busy (%s); retrying once",
+                                       model, resp.status_code)
+                        await asyncio.sleep(3)
+                        continue
+                    if resp.status_code >= 400:
+                        logger.error("Gemini API error %s: %s",
+                                     resp.status_code, resp.text[:300])
+                        last_exc = httpx.HTTPStatusError(
+                            f"{resp.status_code} model {model}",
+                            request=resp.request, response=resp)
+                        break
+                    data = resp.json()
+                    parts = data["candidates"][0]["content"]["parts"]
+                    return "".join(p.get("text", "") for p in parts)
             assert last_exc is not None
             raise last_exc
     if not EMERGENT_LLM_KEY:
