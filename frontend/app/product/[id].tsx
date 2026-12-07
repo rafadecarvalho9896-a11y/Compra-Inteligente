@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, shortDate } from "@/src/api";
+import { MarketLogo } from "@/src/components/market-logo";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Loading, PressableScale } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -77,6 +78,7 @@ export default function ProductScreen() {
           {data.current.length === 0 && <Text style={styles.muted}>Nenhuma oferta vigente para este produto.</Text>}
           {data.current.map((o, i) => (
             <View key={o.supermarket_id} style={[styles.row, i === 0 && styles.rowBest]} testID={`product-offer-${i}`}>
+              <MarketLogo name={o.supermarket} size={40} />
               <View style={{ flex: 1, gap: 2 }}>
                 {i === 0 && <Badge text="MENOR PREÇO" tone="accent" />}
                 <Text style={styles.market}>{o.supermarket}</Text>

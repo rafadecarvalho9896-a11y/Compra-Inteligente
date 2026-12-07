@@ -101,6 +101,9 @@ class User(BaseDocument):
     name: str
     password_hash: str
     region: str = "Centro"
+    phone: str = ""
+    city: str = ""
+    avatar: str = ""  # data URI (data:image/...;base64,...) ou vazio
     created_at: str = Field(default_factory=lambda: iso(now()))
 
 
@@ -274,7 +277,8 @@ async def current_user(creds: Annotated[Optional[HTTPAuthorizationCredentials], 
 
 
 def public_user(u: User) -> dict:
-    return {"id": u.id, "email": u.email, "name": u.name, "region": u.region, "created_at": u.created_at}
+    return {"id": u.id, "email": u.email, "name": u.name, "region": u.region,
+            "phone": u.phone, "city": u.city, "avatar": u.avatar, "created_at": u.created_at}
 
 
 class RegisterIn(BaseModel):
@@ -326,14 +330,40 @@ async def me(user: User = Depends(current_user)):
     return public_user(user)
 
 
-class RegionIn(BaseModel):
-    region: str
+class ProfileIn(BaseModel):
+    name: Optional[str] = None
+    region: Optional[str] = None
+    phone: Optional[str] = None
+    city: Optional[str] = None
+    avatar: Optional[str] = None
 
 
 @api.patch("/auth/me")
-async def update_me(data: RegionIn, user: User = Depends(current_user)):
-    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"region": data.region}})
-    user.region = data.region
+async def update_me(data: ProfileIn, user: User = Depends(current_user)):
+    updates: dict[str, Any] = {}
+    if data.name is not None:
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(422, "Nome não pode ficar vazio")
+        updates["name"] = name
+    if data.region is not None:
+        updates["region"] = data.region.strip()
+    if data.phone is not None:
+        updates["phone"] = data.phone.strip()
+    if data.city is not None:
+        updates["city"] = data.city.strip()
+    if data.avatar is not None:
+        avatar = data.avatar.strip()
+        if avatar:
+            if not avatar.startswith("data:image/") or ";base64," not in avatar:
+                raise HTTPException(422, "Foto inválida: envie uma imagem em base64")
+            if len(avatar) > 700_000:
+                raise HTTPException(413, "Foto muito grande (máx. ~500 KB)")
+        updates["avatar"] = avatar
+    if updates:
+        await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": updates})
+        for k, v in updates.items():
+            setattr(user, k, v)
     return public_user(user)
 
 

@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { Image, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -45,7 +45,7 @@ export default function Home() {
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
   const styles = useStyles();
   const { colors } = useTheme();
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const { data, isLoading, refetch, isRefetching } = useApi<Dash>("/dashboard");
 
   return (
@@ -58,8 +58,14 @@ export default function Home() {
             <Text style={styles.loc}>{data?.city ?? "Juiz de Fora - MG"}</Text>
           </View>
         </View>
-        <Pressable testID="logout-button" onPress={signOut} style={styles.iconBtn} hitSlop={6}>
-          <Ionicons name="log-out-outline" size={22} color={colors.onBrandPrimary} />
+        <Pressable testID="profile-button" onPress={() => router.push("/profile")} style={styles.avatarBtn} hitSlop={6}>
+          {user?.avatar ? (
+            <Image source={{ uri: user.avatar }} style={styles.avatarImg} />
+          ) : (
+            <Text style={styles.avatarTxt}>
+              {((user?.name?.trim().split(/\s+/)[0]?.[0] ?? "?") + (user?.name?.trim().split(/\s+/)[1]?.[0] ?? "")).toUpperCase()}
+            </Text>
+          )}
         </Pressable>
       </View>
 
@@ -169,6 +175,19 @@ const useStyles = makeStyles((c) => ({
   locRow: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 },
   loc: { color: c.onBrandPrimary, opacity: 0.85, fontSize: 13, fontWeight: "600" },
   iconBtn: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  avatarBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.18)",
+    borderWidth: 1.5,
+    borderColor: "rgba(255,255,255,0.55)",
+    overflow: "hidden",
+  },
+  avatarImg: { width: 44, height: 44, borderRadius: 22 },
+  avatarTxt: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
   heroBg: { position: "absolute", top: 0, left: 0, right: 0, height: 70, backgroundColor: c.brandPrimary },
   savings: {
     marginHorizontal: 16,

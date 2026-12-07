@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useActiveListId } from "@/src/active-list";
 import { api, money } from "@/src/api";
+import { MarketLogo } from "@/src/components/market-logo";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi, useRegions } from "@/src/hooks";
@@ -18,6 +19,7 @@ type Result = {
   supermarket_id: string;
   supermarket: string;
   region: string;
+  color: string;
   total: number;
   found: number;
   missing: string[];
@@ -89,9 +91,12 @@ export default function CompareScreen() {
           <>
             <Animated.View entering={FadeInDown} style={styles.hero} testID="compare-best-card">
               <Badge text="MENOR PREÇO DA CESTA" tone="accent" />
-              <Text testID="compare-best-market" style={styles.heroMarket}>
-                {data.best_market}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 4 }}>
+                {data.best_market ? <MarketLogo name={data.best_market} color={data.results[0]?.color} size={48} /> : null}
+                <Text testID="compare-best-market" style={styles.heroMarket}>
+                  {data.best_market}
+                </Text>
+              </View>
               <Text testID="compare-best-total" style={styles.heroTotal}>
                 {money(data.best_total)}
               </Text>
@@ -122,6 +127,7 @@ export default function CompareScreen() {
                     <View style={[styles.rank, i === 0 && styles.rankBest]}>
                       <Text style={[styles.rankText, i === 0 && styles.rankTextBest]}>{i + 1}º</Text>
                     </View>
+                    <MarketLogo name={r.supermarket} color={r.color} size={42} />
                     <View style={styles.info}>
                       <Text style={styles.market} numberOfLines={2}>
                         {r.supermarket}

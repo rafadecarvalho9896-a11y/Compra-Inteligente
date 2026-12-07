@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, Pressable, RefreshControl, Share, Text, TextInput, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { getActiveListId, setActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, withList, type MarketPrice, type ShoppingListSummary } from "@/src/api";
+import { MarketLogo } from "@/src/components/market-logo";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -117,6 +118,36 @@ export default function ListScreen() {
   };
 
   const estimate = (data ?? []).reduce((s, i) => s + (i.best_price ?? 0) * i.quantity, 0);
+
+  const shareList = async () => {
+    const items = data ?? [];
+    if (!activeList || items.length === 0) return;
+    const lines = items.map((i) => {
+      const nome = [i.name, i.brand, i.size].filter(Boolean).join(" ");
+      const best = i.best_price != null ? ` — ${money(i.best_price)}${i.best_market ? ` no ${i.best_market}` : ""}` : "";
+      return `• ${i.quantity}x ${nome}${best}`;
+    });
+    const message =
+      `🛒 *${activeList.name}* — Compra Inteligente\n\n${lines.join("\n")}\n\n` +
+      `💰 Melhor cenário: ${money(estimate)} comprando cada item no mercado mais barato.`;
+    try {
+      if (Platform.OS === "web") {
+        const nav = navigator as any;
+        if (nav.share) {
+          await nav.share({ title: activeList.name, text: message });
+        } else if (nav.clipboard?.writeText) {
+          await nav.clipboard.writeText(message);
+          toast("Lista copiada — é só colar onde quiser");
+        } else {
+          toast("Compartilhamento não disponível neste navegador", "error");
+        }
+        return;
+      }
+      await Share.share({ message, title: activeList.name });
+    } catch {
+      // usuário cancelou o compartilhamento
+    }
+  };
   const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
 
   return (
@@ -125,9 +156,14 @@ export default function ListScreen() {
         title={activeList?.name ?? "Minha lista"}
         subtitle={`${data?.length ?? 0} itens · melhor cenário ${money(estimate)}`}
         right={
-          <Pressable testID="list-add-button" onPress={() => router.push("/add-item")} style={styles.addBtn}>
-            <Ionicons name="add" size={26} color={colors.onBrandPrimary} />
-          </Pressable>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable testID="list-share-button" onPress={shareList} style={styles.shareBtn}>
+              <Ionicons name="share-social-outline" size={22} color={colors.brandPrimary} />
+            </Pressable>
+            <Pressable testID="list-add-button" onPress={() => router.push("/add-item")} style={styles.addBtn}>
+              <Ionicons name="add" size={26} color={colors.onBrandPrimary} />
+            </Pressable>
+          </View>
         }
       />
       {lists.length > 0 && (
@@ -286,6 +322,7 @@ export default function ListScreen() {
                   <View style={styles.prices} testID={`list-item-prices-detail-${index}`}>
                     {item.prices.map((p, pi) => (
                       <View key={p.supermarket_id} style={styles.priceLine}>
+                        <MarketLogo name={p.supermarket} size={24} />
                         <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={1}>
                           {p.supermarket}
                           {pi === 0 ? " · menor preço" : ""}
@@ -318,6 +355,16 @@ const useStyles = makeStyles((c) => ({
     height: 48,
     borderRadius: 24,
     backgroundColor: c.brandPrimary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  shareBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: c.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: c.border,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -369,7 +416,7 @@ const useStyles = makeStyles((c) => ({
   qBtn: { width: 36, height: 40, alignItems: "center", justifyContent: "center" },
   qText: { minWidth: 20, textAlign: "center", fontWeight: "900", color: c.onBrandTertiary },
   prices: { marginTop: 10, borderTopWidth: 1, borderTopColor: c.divider, paddingTop: 8, gap: 4 },
-  priceLine: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  priceLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   priceMarket: { flex: 1, fontSize: 13, color: c.onSurfaceSecondary },
   priceVal: { fontSize: 13, fontWeight: "700", color: c.onSurface },
   priceBest: { color: c.brandSecondary, fontWeight: "800" },
