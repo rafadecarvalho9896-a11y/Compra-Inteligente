@@ -525,19 +525,35 @@ async def extract_flyer_text(raw: bytes, content_type: str) -> str:
         # A chave vai no cabeçalho x-goog-api-key (nunca na URL, para não
         # vazar nos logs do httpx). Há fallback de modelos com retentativa:
         # nem todo projeto enxerga os mesmos nomes (404) e o nível gratuito
-        # às vezes responde 503 por alta demanda.
-        models = ["gemini-flash-latest", "gemini-3-flash-preview",
-                  "gemini-2.5-flash-lite", "gemini-3.5-flash"]
+        # às vezes responde 503 por alta demanda. O gemini-3.5-flash vai
+        # primeiro porque foi o que respondeu 200 de forma consistente
+        # para esta chave (logs de 07/12); o 2.5-flash-lite devolve 404
+        # para ela e saiu da lista. Timeouts de rede NÃO abortam a cadeia:
+        # cada tentativa que expira cai para a próxima (bug corrigido em
+        # 07/12 — um ReadTimeout na retentativa derrubava o upload todo).
+        models = ["gemini-3.5-flash", "gemini-flash-latest",
+                  "gemini-3-flash-preview"]
         async with httpx.AsyncClient(timeout=60) as http:
             last_exc: Exception | None = None
             for model in models:
                 for attempt in range(2):
-                    resp = await http.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                        headers={"x-goog-api-key": GEMINI_API_KEY,
-                                 "Content-Type": "application/json"},
-                        json=payload,
-                    )
+                    try:
+                        resp = await http.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                            headers={"x-goog-api-key": GEMINI_API_KEY,
+                                     "Content-Type": "application/json"},
+                            json=payload,
+                        )
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        logger.warning("Gemini model %s network error (%s); %s",
+                                       model, type(exc).__name__,
+                                       "retrying once" if attempt == 0
+                                       else "trying next model")
+                        last_exc = exc
+                        if attempt == 0:
+                            await asyncio.sleep(3)
+                            continue
+                        break
                     if resp.status_code == 404:
                         logger.warning("Gemini model %s not found for this key; trying next", model)
                         last_exc = httpx.HTTPStatusError(
