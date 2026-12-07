@@ -18,7 +18,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#00C53C"
+        "backgroundColor": "#025229"
       },
       "package": "com.rafaelcarvalho.comprainteligente",
       "permissions": [
@@ -38,7 +38,7 @@
           "image": "./assets/images/splash-image.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#00C53C"
+          "backgroundColor": "#025229"
         }
       ],
       "expo-font",
