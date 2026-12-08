@@ -615,10 +615,36 @@ async def flyers(region: Optional[str] = None, user: User = Depends(current_user
 
 EXTRACT_PROMPT = """Você é um extrator de encartes de supermercado brasileiros.
 Leia a imagem e retorne SOMENTE um JSON válido (sem markdown) no formato:
-{"products":[{"name":"Arroz Branco Tipo 1","brand":"Tio João","size":"5kg","price":24.90,"regular_price":29.90,"category":"Mercearia","confidence":0.95}]}
+{"valid_from":"2026-12-03","valid_until":"2026-12-09","products":[{"name":"Arroz Branco Tipo 1","brand":"Tio João","size":"5kg","price":24.90,"regular_price":29.90,"category":"Mercearia","confidence":0.95}]}
 Regras: name sem marca e sem tamanho; size com número e unidade (kg,g,l,ml,un); price em reais como número;
 regular_price apenas se aparecer o preço "de"; category entre Mercearia, Hortifruti, Carnes, Laticínios, Bebidas, Limpeza, Higiene, Padaria, Congelados, Outros;
-confidence de 0 a 1 indicando sua certeza na leitura. Ignore itens sem preço legível."""
+confidence de 0 a 1 indicando sua certeza na leitura. Ignore itens sem preço legível.
+valid_from e valid_until são as datas de vigência IMPRESSAS no encarte (formato AAAA-MM-DD); quando não houver datas legíveis na página, use null nos dois."""
+
+
+def _flyer_dates(data: dict, fallback_days: int) -> tuple[datetime, datetime, str]:
+    """Vigência do encarte: prefere as datas impressas lidas pela IA
+    (com checagens de sanidade); sem elas, vale o prazo padrão."""
+    start = now()
+    default_end = start + timedelta(days=max(1, min(fallback_days, 30)))
+
+    def _parse(v):
+        if not isinstance(v, str):
+            return None
+        try:
+            return datetime.strptime(v.strip()[:10], "%Y-%m-%d").replace(tzinfo=start.tzinfo)
+        except ValueError:
+            return None
+
+    df, du = _parse(data.get("valid_from")), _parse(data.get("valid_until"))
+    today = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    if du and today - timedelta(days=30) <= du <= today + timedelta(days=60):
+        end = du.replace(hour=23, minute=59, second=59)
+        begin = df if df and df <= du and df >= today - timedelta(days=30) else start
+        return begin, end, "encarte"
+    if df and today - timedelta(days=30) <= df <= today + timedelta(days=60):
+        return df, df + timedelta(days=max(1, min(fallback_days, 30))), "encarte"
+    return start, default_end, "padrao"
 
 
 def parse_json(text: str) -> dict:
@@ -741,6 +767,8 @@ async def upload_flyer(
         raise HTTPException(400, "Envie ao menos uma imagem do encarte")
     items: list = []
     failures = 0
+    start = end = None
+    validity_source = "padrao"
     for f in files:
         raw = await f.read()
         if not raw:
@@ -749,7 +777,10 @@ async def upload_flyer(
             raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
         try:
             text = await extract_flyer_text(raw, f.content_type or "image/jpeg")
-            items.extend(parse_json(text).get("products", []))
+            data = parse_json(text)
+            items.extend(data.get("products", []))
+            if start is None and (data.get("valid_from") or data.get("valid_until")):
+                start, end, validity_source = _flyer_dates(data, valid_days)
         except HTTPException:
             raise
         except Exception as exc:
@@ -757,9 +788,8 @@ async def upload_flyer(
             logger.warning("IA extraction failed for one page: %s", exc)
     if failures == len(files):
         raise HTTPException(502, "Não foi possível ler o encarte. Tente uma foto mais nítida.")
-
-    start = now()
-    end = start + timedelta(days=max(1, min(valid_days, 30)))
+    if start is None:
+        start, end, validity_source = _flyer_dates({}, valid_days)
     market = Supermarket.from_mongo(mdoc)
     flyer = Flyer(supermarket_id=supermarket_id, supermarket_name=market.name,
                   title=f"Encarte {market.name} - {start.strftime('%d/%m')}", source="upload_ia",
@@ -791,7 +821,7 @@ async def upload_flyer(
     await db.flyers.update_one({"_id": fres.inserted_id},
                                {"$set": {"products_count": len(extracted), "review_count": review}})
     flyer.id, flyer.products_count, flyer.review_count = flyer_id, len(extracted), review
-    return {"flyer": flyer.out(), "products": extracted}
+    return {"flyer": flyer.out(), "products": extracted, "validity_source": validity_source}
 
 
 @api.get("/flyers/{fid}")
