@@ -1,9 +1,10 @@
-import os, time, pytest, requests
+import os, time, uuid, pytest, requests
 
 BASE = os.environ["EXPO_PUBLIC_BACKEND_URL"].rstrip("/")
 EMAIL = "teste@compra.com"
 PASS = "teste123"
 STAMP = str(int(time.time()))
+RUN = uuid.uuid4().hex[:8]  # único por execução: evita o match fuzzy entre execuções
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +35,7 @@ def test_catalog_base_has_nescau(session, auth):
 
 
 def test_create_product_dedupes(session, auth):
-    body = {"name": f"Produto Teste {STAMP}", "brand": "Marca Teste", "size": "300g", "category": "Mercearia"}
+    body = {"name": f"Produto Teste {RUN}", "brand": "Marca Teste", "size": "300g", "category": "Mercearia"}
     r1 = session.post(f"{BASE}/api/products", json=body, headers=auth)
     assert r1.status_code == 201, r1.text
     r2 = session.post(f"{BASE}/api/products", json=body, headers=auth)
@@ -43,7 +44,7 @@ def test_create_product_dedupes(session, auth):
 
 
 def test_user_price_flow(session, auth, markets):
-    body = {"name": f"Produto Preço {STAMP}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
+    body = {"name": f"Produto Preço {RUN}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
     pid = session.post(f"{BASE}/api/products", json=body, headers=auth).json()["id"]
     mid = markets[0]["id"]
     r = session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": mid, "price": 9.90}, headers=auth)
@@ -58,7 +59,7 @@ def test_user_price_flow(session, auth, markets):
     mine = [c for c in detail["current"] if c["supermarket_id"] == mid]
     assert len(mine) == 1 and mine[0]["price"] == 8.50
     # e o preço aparece como melhor preço na busca
-    found = [p for p in session.get(f"{BASE}/api/products", params={"q": f"Produto Preço {STAMP}"}, headers=auth).json()
+    found = [p for p in session.get(f"{BASE}/api/products", params={"q": f"Produto Preço {RUN}"}, headers=auth).json()
              if p["id"] == pid]
     assert found and found[0]["best_price"] == 8.50
 
@@ -72,7 +73,7 @@ def test_report_price_validation(session, auth, markets):
 
 
 def test_user_price_counts_in_compare(session, auth, markets):
-    body = {"name": f"Produto Compare {STAMP}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
+    body = {"name": f"Produto Compare {RUN}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
     pid = session.post(f"{BASE}/api/products", json=body, headers=auth).json()["id"]
     lst = session.post(f"{BASE}/api/lists", json={"name": f"Lista Teste {STAMP}"}, headers=auth)
     assert lst.status_code == 201, lst.text

@@ -694,7 +694,8 @@ async def extract_flyer_text(raw: bytes, content_type: str) -> str:
 async def upload_flyer(
     supermarket_id: str = Form(...),
     valid_days: int = Form(7),
-    image: UploadFile = File(...),
+    image: Optional[UploadFile] = File(None),
+    images: Optional[List[UploadFile]] = File(None),
     user: User = Depends(current_user),
 ):
     if not ObjectId.is_valid(supermarket_id):
@@ -702,18 +703,26 @@ async def upload_flyer(
     mdoc = await db.supermarkets.find_one({"_id": ObjectId(supermarket_id)})
     if not mdoc:
         raise HTTPException(404, "Supermercado não encontrado")
-    raw = await image.read()
-    if not raw:
-        raise HTTPException(400, "Imagem vazia")
-    if len(raw) > 12 * 1024 * 1024:
-        raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
-    try:
-        text = await extract_flyer_text(raw, image.content_type or "image/jpeg")
-        items = parse_json(text).get("products", [])
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("IA extraction failed: %s", exc)
+    files = ([image] if image is not None else []) + (images or [])
+    if not files:
+        raise HTTPException(400, "Envie ao menos uma imagem do encarte")
+    items: list = []
+    failures = 0
+    for f in files:
+        raw = await f.read()
+        if not raw:
+            raise HTTPException(400, "Imagem vazia")
+        if len(raw) > 12 * 1024 * 1024:
+            raise HTTPException(413, "Imagem muito grande (máx. 12MB)")
+        try:
+            text = await extract_flyer_text(raw, f.content_type or "image/jpeg")
+            items.extend(parse_json(text).get("products", []))
+        except HTTPException:
+            raise
+        except Exception as exc:
+            failures += 1
+            logger.warning("IA extraction failed for one page: %s", exc)
+    if failures == len(files):
         raise HTTPException(502, "Não foi possível ler o encarte. Tente uma foto mais nítida.")
 
     start = now()
