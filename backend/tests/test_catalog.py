@@ -115,3 +115,35 @@ def test_product_image_url_from_import(session, auth):
     items = session.get(f"{BASE}/api/list?list_id={lst['id']}", headers=auth).json()
     mine = [i for i in items if i.get("product_id") == p["id"]]
     assert mine and mine[0]["image_url"].endswith("exemplo.jpg") and "category" in mine[0]
+
+
+def test_compare_save_chosen_market(session, auth):
+    # produto com preço de usuário em 2 mercados: cesta completa nos dois
+    r = session.post(f"{BASE}/api/products", headers=auth,
+                     json={"name": f"Produto Escolha {RUN}", "brand": "MarcaEscolha", "size": "1un"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    markets = session.get(f"{BASE}/api/supermarkets", headers=auth).json()
+    m1, m2 = markets[0]["id"], markets[1]["id"]
+    assert session.post(f"{BASE}/api/products/{pid}/prices", headers=auth,
+                        json={"supermarket_id": m1, "price": 10.0}).status_code == 201
+    assert session.post(f"{BASE}/api/products/{pid}/prices", headers=auth,
+                        json={"supermarket_id": m2, "price": 14.0}).status_code == 201
+    lst = session.post(f"{BASE}/api/lists", headers=auth, json={"name": f"Escolha {RUN}"}).json()
+    session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                 json={"product_id": pid, "quantity": 1})
+    comp = session.get(f"{BASE}/api/compare?list_id={lst['id']}", headers=auth).json()
+    by_id = {x["supermarket_id"]: x for x in comp["results"]}
+    assert by_id[m1]["total"] == 10.0 and by_id[m2]["total"] == 14.0
+    before = session.get(f"{BASE}/api/dashboard", headers=auth).json()["total_savings"]
+    # comprou no mais caro: economia 0, mas registra o mercado escolhido
+    r = session.post(f"{BASE}/api/compare/save?list_id={lst['id']}", headers=auth,
+                     json={"supermarket_id": m2})
+    assert r.status_code == 201, r.text
+    assert r.json()["savings"] == 0 and r.json()["chosen_market"] == by_id[m2]["supermarket"]
+    # comprou no mais barato: economia = 14 - 10 = 4 vai pro saldo
+    r = session.post(f"{BASE}/api/compare/save?list_id={lst['id']}", headers=auth,
+                     json={"supermarket_id": m1})
+    assert r.status_code == 201 and r.json()["savings"] == 4.0
+    after = session.get(f"{BASE}/api/dashboard", headers=auth).json()["total_savings"]
+    assert round(after - before, 2) == 4.0

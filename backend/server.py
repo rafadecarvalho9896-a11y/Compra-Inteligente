@@ -180,6 +180,8 @@ class Comparison(BaseDocument):
     best_total: float = 0
     worst_total: float = 0
     savings: float = 0
+    chosen_market: Optional[str] = None  # mercado onde ele comprou de fato (fluxo da aba Comparar)
+    chosen_total: float = 0
     results: List[dict] = []
 
 
@@ -1036,15 +1038,30 @@ async def compare(region: Optional[str] = None, list_id: Optional[str] = None, u
     return await compute_comparison(user, region, list_id)
 
 
+class SaveCompareIn(BaseModel):
+    supermarket_id: Optional[str] = None
+
+
 @api.post("/compare/save", status_code=201)
 async def save_compare(region: Optional[str] = None, list_id: Optional[str] = None,
+                       body: Optional[SaveCompareIn] = None,
                        user: User = Depends(current_user)):
     lid = await resolve_list_id(user, list_id)
     c = await compute_comparison(user, region, lid)
     if not c["results"]:
         raise HTTPException(400, "Nada para comparar ainda")
+    chosen_market, chosen_total, savings = None, 0.0, c["savings"]
+    if body and body.supermarket_id:
+        chosen = next((r for r in c["results"] if r["supermarket_id"] == body.supermarket_id), None)
+        if not chosen:
+            raise HTTPException(400, "Mercado não encontrado nesta comparação")
+        if c["comparable_count"] == 0 or chosen["found"] < c["comparable_count"]:
+            raise HTTPException(400, "Escolha um mercado com a cesta completa para confirmar a compra")
+        chosen_market, chosen_total = chosen["supermarket"], chosen["total"]
+        savings = round(c["worst_total"] - chosen["total"], 2)
     comp = Comparison(user_id=user.id, list_id=lid, items_count=c["items_count"], best_market=c["best_market"],
-                      best_total=c["best_total"], worst_total=c["worst_total"], savings=c["savings"],
+                      best_total=c["best_total"], worst_total=c["worst_total"], savings=savings,
+                      chosen_market=chosen_market, chosen_total=chosen_total,
                       results=[{k: r[k] for k in ("supermarket", "total", "found")} for r in c["results"]])
     res = await db.comparisons.insert_one(comp.to_mongo())
     comp.id = str(res.inserted_id)

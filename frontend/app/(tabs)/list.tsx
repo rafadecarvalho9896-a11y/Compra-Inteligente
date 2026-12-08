@@ -46,8 +46,8 @@ export default function ListScreen() {
   const [storedLoaded, setStoredLoaded] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"create" | "rename" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
-  const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
     getActiveListId().then((v) => {
@@ -110,6 +110,7 @@ export default function ListScreen() {
 
   const removeList = async () => {
     if (!activeList) return;
+    setConfirmDelete(false);
     try {
       await api(`/lists/${activeList.id}`, { method: "DELETE" });
       toast(`Lista “${activeList.name}” excluída`);
@@ -152,24 +153,6 @@ export default function ListScreen() {
       // usuário cancelou o compartilhamento
     }
   };
-  const finishList = async () => {
-    if (!activeList || finishing) return;
-    setFinishing(true);
-    try {
-      const comp = await api<{ savings: number }>(`/compare/save?list_id=${activeList.id}`, { method: "POST" });
-      invalidateListQueries(qc);
-      toast(
-        comp.savings > 0
-          ? `Compra concluída! Economia de ${money(comp.savings)} registrada 🎉`
-          : "Compra registrada no histórico",
-      );
-    } catch {
-      toast("Ainda não há preços para comparar nesta lista", "error");
-    } finally {
-      setFinishing(false);
-    }
-  };
-
   const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
 
   return (
@@ -217,10 +200,21 @@ export default function ListScreen() {
             <Text style={styles.actionText}>Renomear</Text>
           </Pressable>
         )}
-        {activeList && lists.length > 1 && (
-          <Pressable testID="list-delete-button" onPress={removeList}>
+        {activeList && !confirmDelete && (
+          <Pressable testID="list-delete-button" onPress={() => setConfirmDelete(true)}>
             <Text style={[styles.actionText, { color: colors.warning }]}>Excluir</Text>
           </Pressable>
+        )}
+        {activeList && confirmDelete && (
+          <>
+            <Text style={[styles.actionText, { color: colors.warning }]}>Excluir “{activeList.name}”?</Text>
+            <Pressable testID="list-delete-confirm-button" onPress={removeList}>
+              <Text style={[styles.actionText, { color: colors.error, fontWeight: "900" }]}>Sim, excluir</Text>
+            </Pressable>
+            <Pressable testID="list-delete-cancel-button" onPress={() => setConfirmDelete(false)}>
+              <Text style={styles.actionText}>Cancelar</Text>
+            </Pressable>
+          </>
         )}
       </View>
       {editing && (
@@ -259,17 +253,6 @@ export default function ListScreen() {
           <Text style={styles.progressText}>
             {activeList.checked_count} de {activeList.items_count} comprados
           </Text>
-        </View>
-      )}
-      {activeList && activeList.items_count > 0 && (
-        <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
-          <Button
-            testID="list-finish-button"
-            title="Concluir compra e registrar economia"
-            icon="checkmark-circle"
-            onPress={finishList}
-            loading={finishing}
-          />
         </View>
       )}
       {isLoading || listsQ.isLoading ? (
