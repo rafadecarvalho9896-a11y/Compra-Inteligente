@@ -28,7 +28,6 @@ export type Item = {
   best_price: number | null;
   best_market: string | null;
   category?: string;
-  image_url?: string;
   prices: MarketPrice[];
 };
 
@@ -286,7 +285,7 @@ export default function ListScreen() {
                   >
                     {item.checked && <Ionicons name="checkmark" size={22} color={colors.onBrandPrimary} />}
                   </Pressable>
-                  <ProductVisual name={item.name} category={item.category ?? ""} imageUrl={item.image_url ?? ""} size={46} />
+                  <ProductVisual name={item.name} category={item.category ?? ""} size={46} />
                   <View style={{ flex: 1 }}>
                     <Pressable
                       disabled={!item.product_id}

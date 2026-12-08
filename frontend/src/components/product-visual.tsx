@@ -1,10 +1,10 @@
-import { Image, View } from "react-native";
+import { View } from "react-native";
 
 import { Ionicons } from "@/src/components/ui";
 
-// Visual do produto estilo Listonic: foto real quando o produto tem
-// (importado da Open Food Facts) e, na falta, um selo genérico colorido
-// por categoria — com ajustes finos por palavra-chave (cerveja, vinho, café).
+// Visual do produto estilo Listonic: SOMENTE selos genéricos coloridos
+// por categoria (decisão do Rafael: nada de fotos reais de produtos) —
+// com ajustes finos por palavra-chave (cerveja, vinho, café).
 
 type Visual = { icon: string; bg: string; fg: string };
 
@@ -51,23 +51,12 @@ export function visualFor(name: string, category: string): Visual {
 export function ProductVisual({
   name = "",
   category = "",
-  imageUrl = "",
   size = 46,
 }: {
   name?: string;
   category?: string;
-  imageUrl?: string;
   size?: number;
 }) {
-  if (imageUrl) {
-    return (
-      <Image
-        source={{ uri: imageUrl }}
-        style={{ width: size, height: size, borderRadius: 12, backgroundColor: "#FFFFFF" }}
-        resizeMode="contain"
-      />
-    );
-  }
   const v = visualFor(name, category);
   return (
     <View

@@ -20,7 +20,6 @@ type Deal = {
   regular_price: number;
   discount: number;
   category?: string;
-  image_url?: string;
   supermarket: string;
   region: string;
 };
@@ -129,7 +128,7 @@ export default function Home() {
               <Animated.View key={`${d.product_id}-${d.supermarket}`} entering={FadeInDown.delay(i * 60)}>
                 <PressableScale testID={`deal-card-${i}`} onPress={() => router.push(`/product/${d.product_id}`)} style={styles.deal}>
                   <View style={styles.visualWrap}>
-                    <ProductVisual name={d.name} category={d.category ?? ""} imageUrl={d.image_url ?? ""} size={52} />
+                    <ProductVisual name={d.name} category={d.category ?? ""} size={52} />
                     <View style={styles.pill}>
                       <Text style={styles.pillText}>-{d.discount}%</Text>
                     </View>

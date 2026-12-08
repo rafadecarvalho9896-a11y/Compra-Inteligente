@@ -99,22 +99,21 @@ def test_external_search_returns_list(session, auth):
     assert isinstance(r.json(), list)
 
 
-def test_product_image_url_from_import(session, auth):
+def test_product_visual_is_generic_only(session, auth):
+    # decisão do Rafael: nada de fotos reais — o app usa só o selo por categoria
     r = session.post(f"{BASE}/api/products", headers=auth, json={
-        "name": f"Produto Foto {RUN}", "brand": "MarcaFoto", "size": "500g",
-        "image_url": "https://images.openfoodfacts.org/exemplo.jpg"})
+        "name": f"Produto Selo {RUN}", "brand": "MarcaSelo", "size": "500g"})
     assert r.status_code == 201
     p = r.json()
-    assert p["image_url"] == "https://images.openfoodfacts.org/exemplo.jpg"
+    assert "image_url" not in p
     d = session.get(f"{BASE}/api/products/{p['id']}", headers=auth).json()
-    assert d["image_url"] == "https://images.openfoodfacts.org/exemplo.jpg"
-    # item da lista carrega categoria e foto p/ o selo visual
+    assert "image_url" not in d and d["category"]
     lst = session.get(f"{BASE}/api/lists", headers=auth).json()[0]
     session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
                  json={"product_id": p["id"], "quantity": 1})
     items = session.get(f"{BASE}/api/list?list_id={lst['id']}", headers=auth).json()
     mine = [i for i in items if i.get("product_id") == p["id"]]
-    assert mine and mine[0]["image_url"].endswith("exemplo.jpg") and "category" in mine[0]
+    assert mine and "category" in mine[0] and "image_url" not in mine[0]
 
 
 def test_compare_save_chosen_market(session, auth):
