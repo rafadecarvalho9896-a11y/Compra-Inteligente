@@ -44,6 +44,7 @@ export default function ListScreen() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"create" | "rename" | null>(null);
   const [nameDraft, setNameDraft] = useState("");
+  const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
     getActiveListId().then((v) => {
@@ -148,6 +149,24 @@ export default function ListScreen() {
       // usuário cancelou o compartilhamento
     }
   };
+  const finishList = async () => {
+    if (!activeList || finishing) return;
+    setFinishing(true);
+    try {
+      const comp = await api<{ savings: number }>(`/compare/save?list_id=${activeList.id}`, { method: "POST" });
+      invalidateListQueries(qc);
+      toast(
+        comp.savings > 0
+          ? `Compra concluída! Economia de ${money(comp.savings)} registrada 🎉`
+          : "Compra registrada no histórico",
+      );
+    } catch {
+      toast("Ainda não há preços para comparar nesta lista", "error");
+    } finally {
+      setFinishing(false);
+    }
+  };
+
   const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
 
   return (
@@ -237,6 +256,17 @@ export default function ListScreen() {
           <Text style={styles.progressText}>
             {activeList.checked_count} de {activeList.items_count} comprados
           </Text>
+        </View>
+      )}
+      {activeList && activeList.items_count > 0 && (
+        <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
+          <Button
+            testID="list-finish-button"
+            title="Concluir compra e registrar economia"
+            icon="checkmark-circle"
+            onPress={finishList}
+            loading={finishing}
+          />
         </View>
       )}
       {isLoading || listsQ.isLoading ? (
