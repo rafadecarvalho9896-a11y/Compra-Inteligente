@@ -1021,6 +1021,23 @@ async def compute_comparison(user: User, region: Optional[str], list_id: Optiona
             o, m = min(cands, key=lambda c: c[0].price)
             mix_total += o.price * i.quantity
             mix_lines.append({"name": " ".join(x for x in (i.name, i.brand, i.size) if x), "quantity": i.quantity, "supermarket": m.name, "unit_price": o.price})
+    # Economia se ele confirmar a compra em CADA mercado (a escolha é dele):
+    # cesta completa -> (cesta completa mais cara - total dele);
+    # cesta incompleta -> por item que o mercado tem: (maior preço do item - preço dele) x qtd.
+    max_by_product: dict[str, float] = {}
+    for (pid, mid), o in best.items():
+        if mid in mk:
+            max_by_product[pid] = max(max_by_product.get(pid, 0.0), o.price)
+    for r in results:
+        if n and r["found"] == n:
+            r["savings_if_chosen"] = round(worst_total - r["total"], 2)
+        else:
+            acc = 0.0
+            for i in linked:
+                o = best.get((i.product_id, r["supermarket_id"]))
+                if o:
+                    acc += (max_by_product.get(i.product_id, o.price) - o.price) * i.quantity
+            r["savings_if_chosen"] = round(acc, 2)
     return {
         "items_count": len(items), "comparable_count": n,
         "unmatched": [i.name for i in items if not i.product_id],
@@ -1055,10 +1072,8 @@ async def save_compare(region: Optional[str] = None, list_id: Optional[str] = No
         chosen = next((r for r in c["results"] if r["supermarket_id"] == body.supermarket_id), None)
         if not chosen:
             raise HTTPException(400, "Mercado não encontrado nesta comparação")
-        if c["comparable_count"] == 0 or chosen["found"] < c["comparable_count"]:
-            raise HTTPException(400, "Escolha um mercado com a cesta completa para confirmar a compra")
         chosen_market, chosen_total = chosen["supermarket"], chosen["total"]
-        savings = round(c["worst_total"] - chosen["total"], 2)
+        savings = chosen.get("savings_if_chosen", round(c["worst_total"] - chosen["total"], 2))
     comp = Comparison(user_id=user.id, list_id=lid, items_count=c["items_count"], best_market=c["best_market"],
                       best_total=c["best_total"], worst_total=c["worst_total"], savings=savings,
                       chosen_market=chosen_market, chosen_total=chosen_total,

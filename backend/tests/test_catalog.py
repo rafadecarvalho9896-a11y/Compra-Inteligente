@@ -147,3 +147,35 @@ def test_compare_save_chosen_market(session, auth):
     assert r.status_code == 201 and r.json()["savings"] == 4.0
     after = session.get(f"{BASE}/api/dashboard", headers=auth).json()["total_savings"]
     assert round(after - before, 2) == 4.0
+
+
+def test_compare_save_free_choice_incomplete_market(session, auth):
+    # escolha livre: até mercado com cesta INCOMPLETA pode ser confirmado
+    markets = session.get(f"{BASE}/api/supermarkets", headers=auth).json()
+    a, b, c = markets[0]["id"], markets[1]["id"], markets[2]["id"]
+
+    def mk_product(name, prices):
+        r = session.post(f"{BASE}/api/products", headers=auth,
+                         json={"name": name, "brand": "MarcaLivre", "size": "1un"})
+        assert r.status_code == 201
+        pid = r.json()["id"]
+        for mid, price in prices.items():
+            assert session.post(f"{BASE}/api/products/{pid}/prices", headers=auth,
+                                json={"supermarket_id": mid, "price": price}).status_code == 201
+        return pid
+
+    p1 = mk_product(f"Arroz Solto Livre {RUN}", {a: 10.0, b: 8.0, c: 12.0})
+    p2 = mk_product(f"Feijão Preto Livre {RUN}", {a: 20.0, c: 25.0})  # B não tem o P2
+    lst = session.post(f"{BASE}/api/lists", headers=auth, json={"name": f"Livre {RUN}"}).json()
+    for pid in (p1, p2):
+        session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                     json={"product_id": pid, "quantity": 1})
+    comp = session.get(f"{BASE}/api/compare?list_id={lst['id']}", headers=auth).json()
+    by_id = {x["supermarket_id"]: x for x in comp["results"]}
+    assert by_id[b]["found"] == 1  # incompleto
+    assert by_id[b]["savings_if_chosen"] == 4.0   # maior preço do P1 (12) - preço do B (8)
+    assert by_id[a]["savings_if_chosen"] == 7.0   # completo mais caro (37) - A (30)
+    r = session.post(f"{BASE}/api/compare/save?list_id={lst['id']}", headers=auth,
+                     json={"supermarket_id": b})
+    assert r.status_code == 201, r.text
+    assert r.json()["savings"] == 4.0 and r.json()["chosen_market"] == by_id[b]["supermarket"]

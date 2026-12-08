@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -21,6 +21,7 @@ type Result = {
   region: string;
   color: string;
   total: number;
+  savings_if_chosen: number;
   found: number;
   missing: string[];
   lines: { name: string; quantity: number; unit_price: number; subtotal: number }[];
@@ -56,14 +57,8 @@ export default function CompareScreen() {
   const qs = params.toString() ? `?${params.toString()}` : "";
   const { data, isLoading, refetch, isRefetching } = useApi<Comp>(`/compare${qs}`);
 
-  useEffect(() => {
-    if (!data || selected) return;
-    const first = data.results.find((r) => r.found === data.comparable_count && data.comparable_count > 0);
-    if (first) setSelected(first.supermarket_id);
-  }, [data, selected]);
-
   const selectedResult = data?.results.find((r) => r.supermarket_id === selected) ?? null;
-  const discount = selectedResult && data ? Math.max(0, Math.round((data.worst_total - selectedResult.total) * 100) / 100) : 0;
+  const discount = selectedResult ? Math.max(0, selectedResult.savings_if_chosen ?? 0) : 0;
 
   const confirm = async () => {
     if (!selectedResult) {
@@ -139,7 +134,7 @@ export default function CompareScreen() {
             )}
 
             <Text style={styles.section}>Ranking dos mercados</Text>
-            <Text style={styles.hint}>Toque no mercado onde você comprou de verdade — ao confirmar, o desconto vai para o seu saldo de economia.</Text>
+            <Text style={styles.hint}>A escolha é sua: toque no mercado onde você comprou — o mais barato ou qualquer outro — e confirme para o desconto cair no seu saldo de economia.</Text>
             {data.results.map((r, i) => {
               const complete = r.found === n;
               const isOpen = open === r.supermarket_id;
@@ -149,7 +144,7 @@ export default function CompareScreen() {
                   <Pressable
                     testID={`compare-market-${i}`}
                     onPress={() => {
-                      if (complete) setSelected(r.supermarket_id);
+                      setSelected(r.supermarket_id);
                       setOpen(isOpen ? null : r.supermarket_id);
                     }}
                     style={styles.cardHead}
@@ -207,6 +202,11 @@ export default function CompareScreen() {
               </View>
             )}
 
+            {selectedResult && selectedResult.found < n && (
+              <Text style={styles.hint}>
+                Nesse mercado faltam {n - selectedResult.found} {n - selectedResult.found === 1 ? "item" : "itens"} da lista — a economia conta só os itens que ele tem.
+              </Text>
+            )}
             <Button
               testID="compare-confirm-button"
               title={
