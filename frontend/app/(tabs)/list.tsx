@@ -65,16 +65,23 @@ export default function ListScreen() {
     }
   }, [storedLoaded, activeList, activeId]);
 
-  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>(
-    withList("/list", activeList?.id),
-    !!activeList,
-  );
+  const listPath = withList("/list", activeList?.id);
+  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>(listPath, !!activeList);
 
-  const mutate = async (fn: () => Promise<unknown>) => {
+  // Mutações otimistas: a tela muda NA HORA (cache) e o servidor confirma por
+  // trás; se falhar, volta ao estado anterior. Marcar item e mexer na
+  // quantidade não esperam mais a ida e volta ao servidor.
+  const mutate = async (fn: () => Promise<unknown>, optimistic?: (items: Item[]) => Item[]) => {
+    let prev: Item[] | undefined;
+    if (optimistic) {
+      prev = qc.getQueryData<Item[]>([listPath]);
+      if (prev) qc.setQueryData<Item[]>([listPath], optimistic(prev));
+    }
     try {
       await fn();
       invalidateListQueries(qc);
     } catch (e: any) {
+      if (prev) qc.setQueryData([listPath], prev);
       toast(e.message, "error");
     }
   };
@@ -304,7 +311,12 @@ export default function ListScreen() {
                   <Pressable
                     testID={`list-item-check-${index}`}
                     hitSlop={12}
-                    onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }))}
+                    onPress={() =>
+                      mutate(
+                        () => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }),
+                        (items) => items.map((i) => (i.id === item.id ? { ...i, checked: !i.checked } : i)),
+                      )
+                    }
                     style={[styles.check, item.checked && styles.checkOn]}
                   >
                     {item.checked && <Ionicons name="checkmark" size={22} color={colors.onBrandPrimary} />}
@@ -345,8 +357,14 @@ export default function ListScreen() {
                       style={styles.qBtn}
                       onPress={() =>
                         item.quantity > 1
-                          ? mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }))
-                          : mutate(() => api(`/list/items/${item.id}`, { method: "DELETE" }))
+                          ? mutate(
+                              () => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }),
+                              (items) => items.map((i) => (i.id === item.id ? { ...i, quantity: i.quantity - 1 } : i)),
+                            )
+                          : mutate(
+                              () => api(`/list/items/${item.id}`, { method: "DELETE" }),
+                              (items) => items.filter((i) => i.id !== item.id),
+                            )
                       }
                     >
                       <Ionicons name={item.quantity > 1 ? "remove" : "trash-outline"} size={18} color={colors.brandPrimary} />
@@ -357,7 +375,12 @@ export default function ListScreen() {
                     <Pressable
                       testID={`list-item-inc-${index}`}
                       style={styles.qBtn}
-                      onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }))}
+                      onPress={() =>
+                        mutate(
+                          () => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }),
+                          (items) => items.map((i) => (i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i)),
+                        )
+                      }
                     >
                       <Ionicons name="add" size={18} color={colors.brandPrimary} />
                     </Pressable>

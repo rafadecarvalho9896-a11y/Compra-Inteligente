@@ -1245,10 +1245,16 @@ async def delete_alert(aid: str, user: User = Depends(current_user)):
 # ---------------- Dashboard ----------------
 @api.get("/dashboard")
 async def dashboard(user: User = Depends(current_user)):
-    comps = await db.comparisons.find({"user_id": user.id}).to_list(1000)
-    active_flyers = await db.flyers.count_documents({"valid_until": {"$gte": iso(now())}})
-    list_count = await db.list_items.count_documents({"user_id": user.id})
-    alerts = await list_alerts(user)
+    # Consultas independentes em paralelo: cada ida ao banco cruza Render (Oregon)
+    # x Atlas (SP), então serializar tudo deixava a Home lenta.
+    comps, active_flyers, list_count, markets_count, alerts, top_deals = await asyncio.gather(
+        db.comparisons.find({"user_id": user.id}).to_list(1000),
+        db.flyers.count_documents({"valid_until": {"$gte": iso(now())}}),
+        db.list_items.count_documents({"user_id": user.id}),
+        db.supermarkets.count_documents({}),
+        list_alerts(user),
+        deals_list(None, 6),
+    )
     by_month: dict[str, float] = {}
     for c in comps:
         by_month[c.get("created_at", "")[:7]] = by_month.get(c.get("created_at", "")[:7], 0) + c.get("savings", 0)
@@ -1265,10 +1271,10 @@ async def dashboard(user: User = Depends(current_user)):
         "savings_by_month": months,
         "comparisons_count": len(comps),
         "active_flyers": active_flyers,
-        "markets_count": await db.supermarkets.count_documents({}),
+        "markets_count": markets_count,
         "list_count": list_count,
         "alerts_triggered": sum(1 for a in alerts if a["triggered"]),
-        "top_deals": await deals_list(None, 6),
+        "top_deals": top_deals,
     }
 
 

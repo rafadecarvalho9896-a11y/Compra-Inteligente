@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router, type Href } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,16 +25,23 @@ export default function AddItem() {
   const qc = useQueryClient();
   const activeListId = useActiveListId();
   const [q, setQ] = useState("");
+  const [dq, setDq] = useState("");
+  // Debounce de 300ms: sem isso, cada letra digitada disparava uma busca no
+  // servidor E outra na base mundial — montar a lista parecia travado.
+  useEffect(() => {
+    const t = setTimeout(() => setDq(q.trim()), 300);
+    return () => clearTimeout(t);
+  }, [q]);
   const [cat, setCat] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
   const [brand, setBrand] = useState("");
   const [size, setSize] = useState("");
   const cats = useApi<string[]>("/categories");
   const params = new URLSearchParams();
-  if (q.trim()) params.set("q", q.trim());
+  if (dq) params.set("q", dq);
   if (cat) params.set("category", cat);
   const { data, isLoading } = useApi<P[]>(`/products?${params.toString()}`);
-  const ext = useApi<Ext[]>(`/products/external?q=${encodeURIComponent(q.trim())}`, q.trim().length >= 3 && !cat);
+  const ext = useApi<Ext[]>(`/products/external?q=${encodeURIComponent(dq)}`, dq.length >= 3 && !cat);
 
   const importExt = async (e: Ext) => {
     try {

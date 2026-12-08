@@ -3,8 +3,13 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useRef } from "react";
 
 import { api } from "@/src/api";
+import { queryClient } from "@/src/query-client";
 
-// GET query that refetches whenever the screen regains focus (skips the first focus).
+const STALE_MS = 30_000;
+
+// GET query that refetches when the screen regains focus, but only when the
+// cached data is older than 30s (skips the first focus) — navegar entre abas
+// fica instantâneo com o cache e os dados seguem frescos o bastante.
 export function useApi<T = any>(path: string, enabled = true) {
   const q = useQuery<T>({ queryKey: [path], queryFn: () => api<T>(path), enabled });
   const first = useRef(true);
@@ -15,8 +20,10 @@ export function useApi<T = any>(path: string, enabled = true) {
         first.current = false;
         return;
       }
-      if (enabled) refetch();
-    }, [refetch, enabled]),
+      if (!enabled) return;
+      const updatedAt = queryClient.getQueryState([path])?.dataUpdatedAt ?? 0;
+      if (Date.now() - updatedAt > STALE_MS) refetch();
+    }, [refetch, enabled, path]),
   );
   return q;
 }
