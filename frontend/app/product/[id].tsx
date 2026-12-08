@@ -6,7 +6,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useActiveListId } from "@/src/active-list";
-import { api, invalidateListQueries, money, shortDate } from "@/src/api";
+import { api, invalidateListQueries, money, shortDate, unitPrice } from "@/src/api";
 import { MarketLogo } from "@/src/components/market-logo";
 import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
@@ -116,6 +116,7 @@ export default function ProductScreen() {
               <View style={{ alignItems: "flex-end" }}>
                 {o.regular_price ? <Text style={styles.old}>{money(o.regular_price)}</Text> : null}
                 <Text style={[styles.price, i === 0 && { color: colors.brandSecondary }]}>{money(o.price)}</Text>
+                {unitPrice(o.price, data.size) ? <Text style={styles.unit}>{unitPrice(o.price, data.size)}</Text> : null}
               </View>
             </View>
           ))}
@@ -213,6 +214,7 @@ const useStyles = makeStyles((c) => ({
   meta: { fontSize: 12, color: c.muted },
   old: { color: c.muted, fontSize: 12, textDecorationLine: "line-through" },
   price: { fontWeight: "900", fontSize: 18, color: c.onSurface },
+  unit: { fontSize: 11, color: c.muted, fontWeight: "700" },
   chart: {
     flexDirection: "row",
     alignItems: "flex-end",

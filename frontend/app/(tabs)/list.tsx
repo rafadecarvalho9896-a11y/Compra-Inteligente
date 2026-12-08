@@ -154,6 +154,32 @@ export default function ListScreen() {
   };
   const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
 
+  // Modo compras por corredores: pendentes agrupados por categoria (na ordem
+  // em que se anda no mercado) e os já pegos no fim, na seção própria.
+  const AISLE_ORDER = ["Hortifruti", "Padaria", "Carnes", "Laticínios", "Congelados", "Mercearia", "Bebidas", "Higiene", "Limpeza", "Bebê", "Pet", "Outros"];
+  type Row = { header: string } | Item;
+  const rows: Row[] = (() => {
+    if (!data) return [];
+    const pending = data.filter((i) => !i.checked);
+    const done = data.filter((i) => i.checked);
+    const byCat = new Map<string, Item[]>();
+    pending.forEach((i) => {
+      const c = i.category ?? "Outros";
+      byCat.set(c, [...(byCat.get(c) ?? []), i]);
+    });
+    const cats = [...AISLE_ORDER.filter((c) => byCat.has(c)), ...[...byCat.keys()].filter((c) => !AISLE_ORDER.includes(c))];
+    const out: Row[] = [];
+    cats.forEach((c) => {
+      out.push({ header: c });
+      out.push(...(byCat.get(c) ?? []));
+    });
+    if (done.length) {
+      out.push({ header: `Já pegos (${done.length})` });
+      out.push(...done);
+    }
+    return out;
+  })();
+
   return (
     <View style={styles.root}>
       <ScreenHeader
@@ -258,8 +284,8 @@ export default function ListScreen() {
         <Loading />
       ) : (
         <FlatList
-          data={data ? [...data.filter((i) => !i.checked), ...data.filter((i) => i.checked)] : data}
-          keyExtractor={(i) => i.id}
+          data={rows}
+          keyExtractor={(r) => ("header" in r ? `h-${r.header}` : r.id)}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomChrome + 24, gap: 8, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); listsQ.refetch(); }} tintColor={colors.brandSecondary} />}
           ListEmptyComponent={
@@ -268,13 +294,11 @@ export default function ListScreen() {
             </Empty>
           }
           renderItem={({ item, index }) => {
+            if ("header" in item) {
+              return <Text style={styles.doneHeader}>{item.header}</Text>;
+            }
             const expanded = expandedId === item.id;
-            const firstDone = item.checked && index === (data ?? []).filter((i) => !i.checked).length;
             return (
-              <>
-              {firstDone ? (
-                <Text style={styles.doneHeader}>Já pegos ({(data ?? []).filter((i) => i.checked).length})</Text>
-              ) : null}
               <Animated.View entering={FadeInDown.delay(index * 40)} style={[styles.row, item.checked && { opacity: 0.55 }]}>
                 <View style={styles.rowMain}>
                   <Pressable
@@ -302,12 +326,12 @@ export default function ListScreen() {
                     {item.best_price != null ? (
                       item.prices && item.prices.length > 1 ? (
                         <Pressable testID={`list-item-prices-${index}`} onPress={() => setExpandedId(expanded ? null : item.id)} hitSlop={4}>
-                          <Text style={styles.best} numberOfLines={1}>
+                          <Text style={styles.best} numberOfLines={2}>
                             {money(item.best_price)} no {item.best_market} · ver preços em {item.prices.length} mercados
                           </Text>
                         </Pressable>
                       ) : (
-                        <Text style={styles.best} numberOfLines={1}>
+                        <Text style={styles.best} numberOfLines={2}>
                           {money(item.best_price)} no {item.best_market}
                         </Text>
                       )
@@ -354,7 +378,6 @@ export default function ListScreen() {
                   </View>
                 )}
               </Animated.View>
-              </>
             );
           }}
           ListFooterComponent={
