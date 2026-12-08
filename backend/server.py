@@ -1122,6 +1122,16 @@ async def dashboard(user: User = Depends(current_user)):
     }
 
 
+@api.post("/admin/limpar-exemplos")
+async def limpar_exemplos(user: User = Depends(current_user)):
+    """Temporário (2026-12-08): apaga ofertas/encartes de exemplo em produção."""
+    if user.email != "coletor@comprainteligente.app":
+        raise HTTPException(403, "Sem permissão")
+    of = await db.offers.delete_many({"source": "exemplo"})
+    fl = await db.flyers.delete_many({"source": "exemplo"})
+    return {"offers_removed": of.deleted_count, "flyers_removed": fl.deleted_count}
+
+
 # ---------------- Seed (sample data for Juiz de Fora) ----------------
 SEED_MARKETS = [
     ("Bahamas Supermercados", "Av. Barão do Rio Branco, Centro", "Centro", "#E3262E"),
@@ -1352,7 +1362,7 @@ SEED_CATALOG = [
 
 
 async def seed():
-    """Idempotent: adds any missing sample market/product and 6 weeks of sample flyers for markets without offers."""
+    """Idempotent: adds any missing market/product and the base catalog (no prices)."""
     mids = []
     for name, addr, region, color in SEED_MARKETS:
         d = await db.supermarkets.find_one({"name": name})
@@ -1371,32 +1381,9 @@ async def seed():
         if not await db.products.find_one({"key": key}, {"_id": 1}):
             await db.products.insert_one(Product(
                 key=key, name=name, brand=brand, size=norm_size(size), category=cat).to_mongo())
-    today = now().replace(hour=0, minute=0, second=0, microsecond=0)
-    offers = []
-    for mi, (mid, mname) in enumerate(mids):
-        if await db.offers.count_documents({"supermarket_id": mid}, limit=1):
-            continue
-        for w in range(5, -1, -1):  # 5 past weeks + current week
-            start = today - timedelta(days=7 * w)
-            end = start + timedelta(days=7) - timedelta(seconds=1)
-            fr = await db.flyers.insert_one(Flyer(
-                supermarket_id=mid, supermarket_name=mname, title=f"Ofertas da semana - {mname}", source="exemplo",
-                valid_from=iso(start), valid_until=iso(end), products_count=0, created_at=iso(start)).to_mongo())
-            count = 0
-            for pi, (pid, base) in enumerate(pids):
-                if (pi + mi + w) % 7 == 0:  # not every market has every product
-                    continue
-                factor = 0.86 + (((pi * 7 + mi * 13 + w * 5) % 23) / 100)
-                price = round(base * factor, 2)
-                promo = (pi + mi * 3 + w) % 4 == 0
-                offers.append(Offer(product_id=pid, supermarket_id=mid, flyer_id=str(fr.inserted_id), price=price,
-                                    regular_price=round(price * 1.22, 2) if promo else None, valid_from=iso(start),
-                                    valid_until=iso(end), source="exemplo", updated_at=iso(start)).to_mongo())
-                count += 1
-            await db.flyers.update_one({"_id": fr.inserted_id}, {"$set": {"products_count": count}})
-    if offers:
-        await db.offers.insert_many(offers)
-        logger.info("Seeded %d sample offers for %s", len(offers), CITY)
+    # Ofertas de exemplo (source="exemplo") removidas em 2026-12-08 por decisão
+    # do Rafael: o app só trabalha com preços reais — de encartes lidos por IA
+    # (source="upload_ia") ou informados por usuários (source="usuario").
 
 
 app.include_router(api)
