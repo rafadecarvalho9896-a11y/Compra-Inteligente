@@ -178,3 +178,14 @@ def test_compare_save_free_choice_incomplete_market(session, auth):
                      json={"supermarket_id": b})
     assert r.status_code == 201, r.text
     assert r.json()["savings"] == 4.0 and r.json()["chosen_market"] == by_id[b]["supermarket"]
+
+
+def test_barcode_lookup(session, auth):
+    r = session.get(f"{BASE}/api/products/by-barcode/3017620422003", headers=auth)  # Nutella 350g
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["name"] and d["barcode"] == "3017620422003"
+    r = session.get(f"{BASE}/api/products/by-barcode/0000000000000", headers=auth)
+    assert r.status_code == 404
+    r = session.get(f"{BASE}/api/products/by-barcode/123", headers=auth)
+    assert r.status_code == 400

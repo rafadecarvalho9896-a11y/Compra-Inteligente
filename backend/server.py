@@ -483,6 +483,37 @@ async def search_open_food_facts(q: str) -> list[dict]:
     return out[:10]
 
 
+def _off_barcode_fetch(ean: str) -> dict:
+    import urllib.request
+    req = urllib.request.Request(
+        f"https://world.openfoodfacts.org/api/v2/product/{ean}.json?fields=product_name,brands,quantity",
+        headers={"User-Agent": "CompraInteligente/1.0 (comparador de precos)"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+@api.get("/products/by-barcode/{ean}")
+async def product_by_barcode(ean: str, user: User = Depends(current_user)):
+    """Acha o produto pelo código de barras na base mundial (sem preços)."""
+    ean = re.sub(r"\D", "", ean)
+    if not (8 <= len(ean) <= 14):
+        raise HTTPException(400, "Código de barras inválido")
+    try:
+        data = await asyncio.to_thread(_off_barcode_fetch, ean)
+    except Exception:
+        data = {}
+    prod = data.get("product") or {}
+    name = (prod.get("product_name") or "").strip()
+    if data.get("status") != 1 or not name:
+        raise HTTPException(404, "Nenhum produto com este código de barras")
+    raw_brand = prod.get("brands") or ""
+    if isinstance(raw_brand, list):
+        brand = str(raw_brand[0]).strip().title() if raw_brand else ""
+    else:
+        brand = str(raw_brand).split(",")[0].strip().title()
+    return {"name": name, "brand": brand, "size": (prod.get("quantity") or "").strip(), "barcode": ean}
+
+
 @api.get("/products/external")
 async def products_external(q: str, user: User = Depends(current_user)):
     if len(q.strip()) < 3:

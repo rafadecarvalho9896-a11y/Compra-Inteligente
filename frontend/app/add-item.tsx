@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { router } from "expo-router";
+import { router, type Href } from "expo-router";
 import { useState } from "react";
 import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -66,6 +66,10 @@ export default function AddItem() {
           </Pressable>
         }
       />
+      <Pressable testID="add-item-barcode-button" onPress={() => router.push("/barcode" as Href)} style={styles.barcodeBtn}>
+        <Ionicons name="barcode-outline" size={22} color={colors.onBrandPrimary} />
+        <Text style={styles.barcodeText}>Escanear código de barras</Text>
+      </Pressable>
       <View style={styles.search}>
         <Ionicons name="search" size={20} color={colors.muted} />
         <TextInput
@@ -173,6 +177,18 @@ const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   done: { height: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: c.brandPrimary, justifyContent: "center" },
   doneText: { color: c.onBrandPrimary, fontWeight: "800" },
+  barcodeBtn: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    backgroundColor: c.brandPrimary,
+    borderRadius: 14,
+    paddingVertical: 13,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  barcodeText: { color: c.onBrandPrimary, fontWeight: "800", fontSize: 15 },
   search: {
     marginHorizontal: 16,
     height: 52,

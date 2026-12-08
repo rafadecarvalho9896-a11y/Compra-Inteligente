@@ -6722,3 +6722,29 @@ yocto-queue@^1.0.0:
   version "4.6.7"
   resolved "https://registry.yarnpkg.com/zod/-/zod-4.6.7.tgz#e806cf64a7f4e37635ce9f2f52c04c3766f75e5b"
   integrity sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==
+
+expo-camera@58.0.14:
+  version "58.0.14"
+  resolved "https://registry.npmjs.org/expo-camera/-/expo-camera-58.0.14.tgz"
+  integrity sha512-yEiMuJ2d7A+EqsP8rlGIvgaUzdk/rW9CXR6R7WKqludxU3H+JcSUbPC3ldr3ZpmaYlgXP3x+oOO9BfQy7yKK2A==
+  dependencies:
+    barcode-detector "^3.0.0"
+
+barcode-detector@^3.0.0:
+  version "3.2.5"
+  resolved "https://registry.npmjs.org/barcode-detector/-/barcode-detector-3.2.5.tgz"
+  integrity sha512-TuJdsjU5U+b8+O5G1/ZgR8VeLHd1T/5GpjPDJLoafNZYuf438vVP6jriuvR1S9PWVbR2ZoOKleKEzG5ltdaM5g==
+  dependencies:
+    zxing-wasm "3.1.8"
+
+zxing-wasm@3.1.8:
+  version "3.1.8"
+  resolved "https://registry.npmjs.org/zxing-wasm/-/zxing-wasm-3.1.8.tgz"
+  integrity sha512-FpxLK7/lfZrlnmqoRUZd+4qpVlYabsuPx6tRxzN7V/E9IwijQ1dOJSlJGHoA2Yc62hkdvzDD8+qjRPGUx+5j+g==
+  dependencies:
+    "@types/emscripten" "^1.41.6"
+
+"@types/emscripten@^1.41.6":
+  version "1.41.6"
+  resolved "https://registry.npmjs.org/@types/emscripten/-/emscripten-1.41.6.tgz"
+  integrity sha512-uN+9i8bFT5CUcZfyIEYDrSueACEyKGbUs5kC/72DGlZZoinh84sJfVV0i8UOJD1asdzkvLPBRrKs41kZ8MdEXg==

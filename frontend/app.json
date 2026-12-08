@@ -53,6 +53,12 @@
           "photosPermission": "Escolha fotos de encartes para extrair ofertas",
           "cameraPermission": "Fotografe encartes para comparar preços"
         }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Use a câmera para escanear códigos de barras dos produtos"
+        }
       ]
     ],
     "experiments": {
