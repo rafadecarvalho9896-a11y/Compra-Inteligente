@@ -4,6 +4,7 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { money } from "@/src/api";
+import { ProductVisual } from "@/src/components/product-visual";
 import { useAuth } from "@/src/auth";
 import { Badge, Ionicons, Loading, PressableScale, type IconName } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -18,6 +19,8 @@ type Deal = {
   price: number;
   regular_price: number;
   discount: number;
+  category?: string;
+  image_url?: string;
   supermarket: string;
   region: string;
 };
@@ -125,8 +128,11 @@ export default function Home() {
             {data?.top_deals.map((d, i) => (
               <Animated.View key={`${d.product_id}-${d.supermarket}`} entering={FadeInDown.delay(i * 60)}>
                 <PressableScale testID={`deal-card-${i}`} onPress={() => router.push(`/product/${d.product_id}`)} style={styles.deal}>
-                  <View style={styles.discount}>
-                    <Text style={styles.discountText}>-{d.discount}%</Text>
+                  <View style={styles.visualWrap}>
+                    <ProductVisual name={d.name} category={d.category ?? ""} imageUrl={d.image_url ?? ""} size={52} />
+                    <View style={styles.pill}>
+                      <Text style={styles.pillText}>-{d.discount}%</Text>
+                    </View>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.dealName} numberOfLines={1}>
@@ -261,15 +267,19 @@ const useStyles = makeStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
   },
-  discount: {
-    width: 52,
-    height: 52,
-    borderRadius: 14,
-    backgroundColor: c.accent,
-    alignItems: "center",
-    justifyContent: "center",
+  visualWrap: { position: "relative" },
+  pill: {
+    position: "absolute",
+    right: -7,
+    bottom: -7,
+    backgroundColor: c.error,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderWidth: 2,
+    borderColor: c.surfaceSecondary,
   },
-  discountText: { fontWeight: "900", color: c.onAccent, fontSize: 15 },
+  pillText: { color: "#FFFFFF", fontWeight: "900", fontSize: 11 },
   dealName: { fontWeight: "800", color: c.onSurface, fontSize: 15 },
   dealMeta: { color: c.muted, fontSize: 12, marginTop: 2 },
   old: { color: c.muted, fontSize: 12, textDecorationLine: "line-through" },

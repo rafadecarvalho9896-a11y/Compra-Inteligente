@@ -1065,7 +1065,9 @@ async def deals_list(region: Optional[str], limit: int) -> list[dict]:
     prods = {str(p["_id"]): Product.from_mongo(p) for p in await db.products.find(
         {"_id": {"$in": [ObjectId(o.product_id) for o in offers[:limit]]}}).to_list(limit)}
     return [{"product_id": o.product_id, "name": prods[o.product_id].name, "brand": prods[o.product_id].brand,
-             "size": prods[o.product_id].size, "price": o.price, "regular_price": o.regular_price,
+             "size": prods[o.product_id].size, "category": prods[o.product_id].category,
+             "image_url": prods[o.product_id].image_url,
+             "price": o.price, "regular_price": o.regular_price,
              "discount": round((1 - o.price / o.regular_price) * 100), "supermarket": mk[o.supermarket_id].name,
              "region": mk[o.supermarket_id].region, "valid_until": o.valid_until}
             for o in offers[:limit] if o.product_id in prods and o.supermarket_id in mk]
