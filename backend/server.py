@@ -695,7 +695,7 @@ async def upload_flyer(
     supermarket_id: str = Form(...),
     valid_days: int = Form(7),
     image: Optional[UploadFile] = File(None),
-    images: Optional[List[UploadFile]] = File(None),
+    images: List[UploadFile] = File(default=[]),
     user: User = Depends(current_user),
 ):
     if not ObjectId.is_valid(supermarket_id):
