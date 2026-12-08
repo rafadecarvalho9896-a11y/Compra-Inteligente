@@ -7,14 +7,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money } from "@/src/api";
+import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Button, Chips, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
 import { makeStyles, useTheme } from "@/src/theme";
 import { useToast } from "@/src/toast";
 
-type P = { id: string; name: string; brand: string; size: string; best_price: number | null; best_market: string | null; offers_count: number };
-type Ext = { name: string; brand: string; size: string };
+type P = { id: string; name: string; brand: string; size: string; category?: string; image_url?: string; best_price: number | null; best_market: string | null; offers_count: number };
+type Ext = { name: string; brand: string; size: string; image_url?: string };
 
 export default function AddItem() {
   const insets = useSafeAreaInsets();
@@ -37,7 +38,7 @@ export default function AddItem() {
 
   const importExt = async (e: Ext) => {
     try {
-      const p = await api<P>("/products", { method: "POST", body: { name: e.name, brand: e.brand, size: e.size } });
+      const p = await api<P>("/products", { method: "POST", body: { name: e.name, brand: e.brand, size: e.size, image_url: e.image_url ?? "" } });
       await add({ product_id: p.id, quantity: 1 }, p.name);
     } catch (err: any) {
       toast(err.message, "error");
@@ -103,6 +104,7 @@ export default function AddItem() {
                 ) : (
                   (ext.data ?? []).map((e, i) => (
                     <View key={`${e.name}-${e.brand}-${e.size}-${i}`} style={styles.row}>
+                      <ProductVisual name={e.name} imageUrl={e.image_url ?? ""} size={46} />
                       <View style={{ flex: 1 }}>
                         <Text style={styles.name}>{e.name}</Text>
                         <Text style={styles.meta}>{[e.brand, e.size].filter(Boolean).join(" · ") || "base mundial (Open Food Facts)"}</Text>
@@ -119,6 +121,7 @@ export default function AddItem() {
           }
           renderItem={({ item, index }) => (
             <View style={styles.row}>
+              <ProductVisual name={item.name} category={item.category ?? ""} imageUrl={item.image_url ?? ""} size={46} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>{[item.brand, item.size].filter(Boolean).join(" · ")}</Text>

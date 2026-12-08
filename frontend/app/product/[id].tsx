@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, shortDate } from "@/src/api";
 import { MarketLogo } from "@/src/components/market-logo";
+import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Chips, Loading, PressableScale } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -20,6 +21,7 @@ type Detail = {
   brand: string;
   size: string;
   category: string;
+  image_url?: string;
   current: { supermarket_id: string; supermarket: string; region: string; price: number; regular_price: number | null; valid_until: string; updated_at: string; source: string }[];
   history: { date: string; min_price: number }[];
   alternatives: { id: string; name: string; brand: string; size: string; best_price: number; best_market: string }[];
@@ -94,6 +96,9 @@ export default function ProductScreen() {
         <Loading />
       ) : (
         <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 24, gap: 12 }} keyboardShouldPersistTaps="handled">
+          <View style={{ alignItems: "center", paddingVertical: 4 }}>
+            <ProductVisual name={data.name} category={data.category} imageUrl={data.image_url ?? ""} size={110} />
+          </View>
           <Button testID="product-add-to-list-button" title="Adicionar à lista" icon="add" onPress={addToList} />
 
           <Text style={styles.section}>Preços agora</Text>

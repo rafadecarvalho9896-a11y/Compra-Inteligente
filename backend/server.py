@@ -135,6 +135,7 @@ class Product(BaseDocument):
     brand: str = ""
     size: str = ""
     category: str = "Outros"
+    image_url: str = ""  # foto real (Open Food Facts) quando importado; vazio = selo genérico no app
 
 
 class Offer(BaseDocument):
@@ -429,6 +430,7 @@ class ProductIn(BaseModel):
     brand: str = ""
     size: str = ""
     category: str = "Outros"
+    image_url: str = ""
 
 
 @api.post("/products", status_code=201)
@@ -437,6 +439,9 @@ async def create_product(body: ProductIn, user: User = Depends(current_user)):
         raise HTTPException(400, "Informe o nome do produto")
     pid, _ = await match_product(body.name.strip(), body.brand.strip(), body.size.strip(),
                                  body.category.strip() or "Outros")
+    if body.image_url.strip():
+        await db.products.update_one({"_id": ObjectId(pid), "image_url": {"$in": ["", None]}},
+                                     {"$set": {"image_url": body.image_url.strip()}})
     doc = await db.products.find_one({"_id": ObjectId(pid)})
     p = Product.from_mongo(doc)
     offers = await current_offers([pid])
@@ -450,7 +455,7 @@ async def create_product(body: ProductIn, user: User = Depends(current_user)):
 def _off_fetch(q: str) -> dict:
     import urllib.parse
     import urllib.request
-    params = urllib.parse.urlencode({"q": q, "page_size": 15, "fields": "product_name,brands,quantity"})
+    params = urllib.parse.urlencode({"q": q, "page_size": 15, "fields": "product_name,brands,quantity,image_url"})
     req = urllib.request.Request(f"https://search.openfoodfacts.org/search?{params}",
                                  headers={"User-Agent": "CompraInteligente/1.0 (comparador de precos)"})
     with urllib.request.urlopen(req, timeout=8) as resp:
@@ -477,7 +482,8 @@ async def search_open_food_facts(q: str) -> list[dict]:
         if k in seen:
             continue
         seen.add(k)
-        out.append({"name": name, "brand": brand, "size": size})
+        out.append({"name": name, "brand": brand, "size": size,
+                    "image_url": (it.get("image_url") or "").strip()})
     return out[:10]
 
 
@@ -891,6 +897,12 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
     pids = [i.product_id for i in items if i.product_id]
     cur = cheapest_by_product_market(await current_offers(pids))
     mk = await markets_map()
+    pinfo = {}
+    if pids:
+        async for d in db.products.find({"_id": {"$in": [ObjectId(x) for x in pids]}},
+                                        {"category": 1, "image_url": 1}):
+            pinfo[str(d["_id"])] = {"category": d.get("category", "Outros"),
+                                    "image_url": d.get("image_url", "")}
     out = []
     for i in items:
         prices = sorted(
@@ -898,8 +910,11 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
              for (pid, mid), o in cur.items() if pid == i.product_id and mid in mk),
             key=lambda x: x["price"])
         b = prices[0] if prices else None
+        info = pinfo.get(i.product_id or "", {})
         out.append({**i.out(), "best_price": b["price"] if b else None,
                     "best_market": b["supermarket"] if b else None,
+                    "category": info.get("category", "Outros"),
+                    "image_url": info.get("image_url", ""),
                     "prices": prices})
     return out
 

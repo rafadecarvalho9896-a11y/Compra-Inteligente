@@ -97,3 +97,21 @@ def test_external_search_returns_list(session, auth):
     r = session.get(f"{BASE}/api/products/external", params={"q": "nescau"}, headers=auth)
     assert r.status_code == 200
     assert isinstance(r.json(), list)
+
+
+def test_product_image_url_from_import(session, auth):
+    r = session.post(f"{BASE}/api/products", headers=auth, json={
+        "name": f"Produto Foto {RUN}", "brand": "MarcaFoto", "size": "500g",
+        "image_url": "https://images.openfoodfacts.org/exemplo.jpg"})
+    assert r.status_code == 201
+    p = r.json()
+    assert p["image_url"] == "https://images.openfoodfacts.org/exemplo.jpg"
+    d = session.get(f"{BASE}/api/products/{p['id']}", headers=auth).json()
+    assert d["image_url"] == "https://images.openfoodfacts.org/exemplo.jpg"
+    # item da lista carrega categoria e foto p/ o selo visual
+    lst = session.get(f"{BASE}/api/lists", headers=auth).json()[0]
+    session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                 json={"product_id": p["id"], "quantity": 1})
+    items = session.get(f"{BASE}/api/list?list_id={lst['id']}", headers=auth).json()
+    mine = [i for i in items if i.get("product_id") == p["id"]]
+    assert mine and mine[0]["image_url"].endswith("exemplo.jpg") and "category" in mine[0]

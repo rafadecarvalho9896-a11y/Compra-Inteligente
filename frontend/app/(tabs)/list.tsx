@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getActiveListId, setActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, withList, type MarketPrice, type ShoppingListSummary } from "@/src/api";
 import { MarketLogo } from "@/src/components/market-logo";
+import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -26,6 +27,8 @@ export type Item = {
   checked: boolean;
   best_price: number | null;
   best_market: string | null;
+  category?: string;
+  image_url?: string;
   prices: MarketPrice[];
 };
 
@@ -273,7 +276,7 @@ export default function ListScreen() {
         <Loading />
       ) : (
         <FlatList
-          data={data}
+          data={data ? [...data.filter((i) => !i.checked), ...data.filter((i) => i.checked)] : data}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomChrome + 24, gap: 8, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); listsQ.refetch(); }} tintColor={colors.brandSecondary} />}
@@ -284,17 +287,23 @@ export default function ListScreen() {
           }
           renderItem={({ item, index }) => {
             const expanded = expandedId === item.id;
+            const firstDone = item.checked && index === (data ?? []).filter((i) => !i.checked).length;
             return (
+              <>
+              {firstDone ? (
+                <Text style={styles.doneHeader}>Já pegos ({(data ?? []).filter((i) => i.checked).length})</Text>
+              ) : null}
               <Animated.View entering={FadeInDown.delay(index * 40)} style={[styles.row, item.checked && { opacity: 0.55 }]}>
                 <View style={styles.rowMain}>
                   <Pressable
                     testID={`list-item-check-${index}`}
-                    hitSlop={8}
+                    hitSlop={12}
                     onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }))}
                     style={[styles.check, item.checked && styles.checkOn]}
                   >
-                    {item.checked && <Ionicons name="checkmark" size={18} color={colors.onBrandPrimary} />}
+                    {item.checked && <Ionicons name="checkmark" size={22} color={colors.onBrandPrimary} />}
                   </Pressable>
+                  <ProductVisual name={item.name} category={item.category ?? ""} imageUrl={item.image_url ?? ""} size={46} />
                   <View style={{ flex: 1 }}>
                     <Pressable
                       disabled={!item.product_id}
@@ -363,6 +372,7 @@ export default function ListScreen() {
                   </View>
                 )}
               </Animated.View>
+              </>
             );
           }}
           ListFooterComponent={
@@ -428,15 +438,16 @@ const useStyles = makeStyles((c) => ({
   },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
   check: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     borderWidth: 2,
     borderColor: c.borderStrong,
     alignItems: "center",
     justifyContent: "center",
   },
   checkOn: { backgroundColor: c.brandSecondary, borderColor: c.brandSecondary },
+  doneHeader: { fontSize: 13, fontWeight: "800", color: c.muted, marginTop: 10, marginBottom: 2, textTransform: "uppercase", letterSpacing: 0.5 },
   name: { fontSize: 15, fontWeight: "800", color: c.onSurface },
   strike: { textDecorationLine: "line-through" },
   meta: { fontSize: 12, color: c.muted, marginTop: 1 },
