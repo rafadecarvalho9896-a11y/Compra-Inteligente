@@ -47,6 +47,17 @@ def get(url: str, **kw) -> requests.Response:
     return r
 
 
+def sniff_ct(b: bytes) -> tuple[str, str]:
+    """(extensão, content-type) pelos bytes mágicos do arquivo."""
+    if b[:4] == b"\x89PNG":
+        return ".png", "image/png"
+    if b[:3] == b"\xff\xd8\xff":
+        return ".jpg", "image/jpeg"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    return ".png", "image/png"
+
+
 def pdf_to_pages(pdf_bytes: bytes, tmp: Path) -> list[Path]:
     """Renderiza as páginas do PDF em PNG (pdftoppm; fallback PyMuPDF)."""
     src = tmp / "encarte.pdf"
@@ -80,18 +91,62 @@ def fetch_martminas() -> list[dict]:
     return [{"kind": "pdf", "url": pdfs[0], "valid_days": 7}]
 
 
-def fetch_bretas() -> list[dict]:
-    """PortaFolhetos: página de Juiz de Fora → edição atual → PDFs (CloudFront)."""
-    html = get("https://www.portafolhetos.com.br/ofertas/juiz-de-fora/bretas/").text
-    editions = sorted(set(re.findall(r'href="(/bretas/bretas-[^"]+-\d{5,})/?"', html)))
-    if not editions:
-        html = get("https://www.portafolhetos.com.br/bretas/").text
-        editions = sorted(set(re.findall(r'href="(/bretas/bretas-[^"]+-\d{5,})/?"', html)))
+THUMBOR_RE = re.compile(r'https?://na\.leafletscdn\.com/thumbor/[^"]*?/com\.br/data/\d+/\d+/(\d+)\.jpg[^"]*')
+
+
+def portafolhetos_images(edition_url: str) -> list[str]:
+    """Colhe as imagens das páginas de uma edição do PortaFolhetos.
+
+    A página da edição traz a imagem da pág. 1; as demais vêm nas versões
+    paginadas (?page=N). Prefere a variante /0x0/ (tamanho original).
+    """
+    found: dict[int, str] = {}
+
+    def harvest(html: str) -> int:
+        new = 0
+        for m in THUMBOR_RE.finditer(html):
+            url, num = m.group(0), int(m.group(1))
+            if num not in found or "/0x0/" in url:
+                if num not in found:
+                    new += 1
+                found[num] = url
+        return new
+
+    harvest(get(edition_url).text)
+    stale = 0
+    for n in range(2, 17):
+        if harvest(get(f"{edition_url}?page={n}").text) == 0:
+            stale += 1
+            if stale >= 2:
+                break
+        else:
+            stale = 0
+    return [found[k] for k in sorted(found)]
+
+
+def fetch_portafolhetos(chain: str, prefer: tuple = ("ofertas-da-semana", "semanal")) -> list[dict]:
+    """PortaFolhetos/Juiz de Fora → edição vigente da rede → imagens das páginas.
+
+    (Os PDFs via CloudFront que a página linka NÃO são o encarte — são arquivos
+    de anunciantes; o encarte de verdade é servido como imagens leafletscdn.)
+    """
+    html = get(f"https://www.portafolhetos.com.br/ofertas/juiz-de-fora/{chain}/").text
+    editions = sorted(set(re.findall(r'href="(/' + chain + r'/' + chain + r'-[^"]+-\d{5,})/?"', html)))
     if not editions:
         return []
-    page = get("https://www.portafolhetos.com.br" + editions[0]).text
-    pdfs = sorted(set(re.findall(r'href="(https?://[^"]+\.pdf)"', page)))
-    return [{"kind": "pdf", "url": u, "valid_days": 7} for u in pdfs]
+    chosen = next((e for pref in prefer for e in editions if pref in e), editions[0])
+    imgs = portafolhetos_images("https://www.portafolhetos.com.br" + chosen)
+    if not imgs:
+        return []
+    return [{"kind": "images", "urls": imgs, "valid_days": 7}]
+
+
+def fetch_bretas() -> list[dict]:
+    return fetch_portafolhetos("bretas")
+
+
+def fetch_carrefour() -> list[dict]:
+    return fetch_portafolhetos("carrefour")
 
 
 def fetch_paisefilhos() -> list[dict]:
@@ -104,9 +159,17 @@ def fetch_paisefilhos() -> list[dict]:
 
 
 FETCHERS = {
-    "Mart Minas": fetch_martminas,
-    "Bretas": fetch_bretas,
-    "Pais & Filhos": fetch_paisefilhos,
+    # nome exibido: (buscador, trecho p/ casar com o nome do mercado no app)
+    "Mart Minas": (fetch_martminas, "mart minas"),
+    "Bretas": (fetch_bretas, "bretas"),
+    "Carrefour": (fetch_carrefour, "carrefour"),
+    "Pais & Filhos": (fetch_paisefilhos, "pais"),
+    "Bahamas": (lambda: fetch_portafolhetos(
+        "bahamas-supermercados", prefer=("ofertas-show", "ofertas-da-quinzena")), "bahamas"),
+    "Supermercados BH": (lambda: fetch_portafolhetos(
+        "supermercados-bh", prefer=("ofertas-varejo", "ofertas-da-semana")), "supermercados bh"),
+    "Assaí": (lambda: fetch_portafolhetos(
+        "assai-atacadista", prefer=("ofertas-mg", "ofertas")), "assa"),
 }
 
 
@@ -132,10 +195,10 @@ def main() -> int:
     only = {x.strip() for x in args.only.split(",") if x.strip()}
     summary = []
 
-    for name, fetcher in FETCHERS.items():
+    for name, (fetcher, match) in FETCHERS.items():
         if only and name not in only:
             continue
-        mid = next((v for k, v in by_name.items() if name.split()[0].lower() in k.lower()), None)
+        mid = next((v for k, v in by_name.items() if match in k.lower()), None)
         if not mid:
             summary.append(f"{name}: mercado não encontrado no app")
             continue
@@ -157,26 +220,39 @@ def main() -> int:
                 with tempfile.TemporaryDirectory() as td:
                     tmp = Path(td)
                     if job["kind"] == "pdf":
-                        pages = pdf_to_pages(get(job["url"]).content, tmp)
+                        pages = [(p.read_bytes(), "image/png") for p in pdf_to_pages(get(job["url"]).content, tmp)]
                     else:
                         pages = []
-                        for i, u in enumerate(job["urls"]):
-                            p = tmp / f"pg-{i + 1}.png"
-                            p.write_bytes(get(u).content)
-                            pages.append(p)
-                    files = [("images", (p.name, p.read_bytes(), "image/png")) for p in pages]
-                    resp = s.post(f"{API}/api/flyers/upload", headers=auth,
-                                  data={"supermarket_id": mid, "valid_days": job["valid_days"]},
-                                  files=files, timeout=600)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    collected += data["flyer"]["products_count"]
+                        for u in job["urls"]:
+                            raw = get(u).content
+                            pages.append((raw, sniff_ct(raw)[1]))
+                    files = [("images", (f"pg-{i + 1}", raw, ct)) for i, (raw, ct) in enumerate(pages)]
+                    from datetime import datetime, timezone
+                    started = datetime.now(timezone.utc)
+                    try:
+                        resp = s.post(f"{API}/api/flyers/upload", headers=auth,
+                                      data={"supermarket_id": mid, "valid_days": job["valid_days"]},
+                                      files=files, timeout=600)
+                        resp.raise_for_status()
+                        count = resp.json()["flyer"]["products_count"]
+                    except Exception:
+                        # a resposta pode se perder no proxy DEPOIS de o servidor
+                        # processar: confirma pela lista de encartes antes de desistir
+                        import time as _t
+                        _t.sleep(20)
+                        fl = s.get(f"{API}/api/flyers", headers=auth, timeout=60).json()
+                        fresh = [f for f in fl if f["supermarket_id"] == mid
+                                 and datetime.fromisoformat(f["created_at"].replace("Z", "+00:00")) >= started]
+                        if not fresh:
+                            raise
+                        count = fresh[0]["products_count"]
+                    collected += count
                     done.append(key)
             except Exception as exc:
                 summary.append(f"{name}: ERRO ao coletar {key[:80]} ({type(exc).__name__}: {exc})")
         if collected:
             summary.append(f"{name}: {collected} produtos coletados")
-        else:
+        elif not any(line.startswith(f"{name}: ERRO") for line in summary):
             summary.append(f"{name}: sem novidade (encarte já coletado)")
     save_state(state)
     print("\n".join(summary))
