@@ -31,8 +31,11 @@ type Dash = {
   markets_count: number;
   list_count: number;
   alerts_triggered: number;
+  savings_by_month: { month: string; total: number }[];
   top_deals: Deal[];
 };
+
+const MONTH_PT = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
 const ACTIONS: { id: string; label: string; icon: IconName; to: string }[] = [
   { id: "list", label: "Minha lista", icon: "list", to: "/(tabs)/list" },
@@ -98,6 +101,24 @@ export default function Home() {
               <Stat testID="stat-markets" value={data?.markets_count} label="mercados" />
               <Stat testID="stat-list-items" value={data?.list_count} label="itens na lista" />
             </View>
+
+            {!!data?.savings_by_month?.some((m) => m.total > 0) && (
+              <View style={styles.chartCard} testID="savings-chart">
+                <Text style={styles.chartTitle}>Economia por mês</Text>
+                <View style={styles.chartRow}>
+                  {data.savings_by_month.map((m) => {
+                    const max = Math.max(...data.savings_by_month.map((x) => x.total), 1);
+                    return (
+                      <View key={m.month} style={styles.barWrap}>
+                        <Text style={styles.barVal}>{m.total > 0 ? money(m.total) : ""}</Text>
+                        <View style={[styles.bar, { height: 6 + (m.total / max) * 52 }]} />
+                        <Text style={styles.barLabel}>{MONTH_PT[Number(m.month.slice(5, 7)) - 1] ?? ""}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
 
             {!!data?.alerts_triggered && (
               <PressableScale testID="alerts-triggered-banner" onPress={() => router.push("/alerts")} style={styles.alertBanner}>
@@ -230,6 +251,13 @@ const useStyles = makeStyles((c) => ({
   },
   statValue: { fontSize: 22, fontWeight: "900", color: c.onSurface },
   statLabel: { fontSize: 12, color: c.muted },
+  chartCard: { marginHorizontal: 16, marginTop: 12, backgroundColor: c.surfaceSecondary, borderRadius: 20, padding: 16, borderWidth: 1, borderColor: c.border },
+  chartTitle: { fontSize: 15, fontWeight: "900", color: c.onSurface, marginBottom: 10 },
+  chartRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+  barWrap: { flex: 1, alignItems: "center", gap: 4 },
+  barVal: { fontSize: 9, fontWeight: "800", color: c.brandSecondary, height: 12 },
+  bar: { width: "70%", borderRadius: 6, backgroundColor: c.brandSecondary, minHeight: 6 },
+  barLabel: { fontSize: 11, color: c.muted, fontWeight: "700" },
   alertBanner: {
     marginHorizontal: 16,
     marginTop: 16,

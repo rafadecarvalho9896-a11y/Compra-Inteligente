@@ -21,7 +21,7 @@ type Detail = {
   brand: string;
   size: string;
   category: string;
-  current: { supermarket_id: string; supermarket: string; region: string; price: number; regular_price: number | null; valid_until: string; updated_at: string; source: string }[];
+  current: { supermarket_id: string; supermarket: string; region: string; price: number; regular_price: number | null; valid_until: string; updated_at: string; source: string; needs_review?: boolean }[];
   history: { date: string; min_price: number }[];
   alternatives: { id: string; name: string; brand: string; size: string; best_price: number; best_market: string }[];
 };
@@ -107,6 +107,7 @@ export default function ProductScreen() {
               <MarketLogo name={o.supermarket} size={40} />
               <View style={{ flex: 1, gap: 2 }}>
                 {i === 0 && <Badge text="MENOR PREÇO" tone="accent" />}
+                {o.needs_review && <Badge text="PREÇO A CONFIRMAR" tone="warning" />}
                 <Text style={styles.market}>{o.supermarket}</Text>
                 <Text style={styles.meta}>
                   {o.region} · válido até {shortDate(o.valid_until)} · atualizado {shortDate(o.updated_at)}

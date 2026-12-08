@@ -189,3 +189,33 @@ def test_barcode_lookup(session, auth):
     assert r.status_code == 404
     r = session.get(f"{BASE}/api/products/by-barcode/123", headers=auth)
     assert r.status_code == 400
+
+
+def test_repeat_purchase_and_savings_by_month(session, auth):
+    r = session.post(f"{BASE}/api/products", headers=auth,
+                     json={"name": f"Arroz Repetir {RUN}", "brand": "MarcaRepete", "size": "5kg"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    markets = session.get(f"{BASE}/api/supermarkets", headers=auth).json()
+    m1, m2 = markets[0]["id"], markets[1]["id"]
+    session.post(f"{BASE}/api/products/{pid}/prices", headers=auth, json={"supermarket_id": m1, "price": 20.0})
+    session.post(f"{BASE}/api/products/{pid}/prices", headers=auth, json={"supermarket_id": m2, "price": 26.0})
+    lst = session.post(f"{BASE}/api/lists", headers=auth, json={"name": f"Repete {RUN}"}).json()
+    session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                 json={"product_id": pid, "quantity": 2})
+    comp = session.post(f"{BASE}/api/compare/save?list_id={lst['id']}", headers=auth,
+                        json={"supermarket_id": m1})
+    assert comp.status_code == 201 and comp.json()["savings"] == 12.0
+    cid = comp.json()["id"]
+    # refazer: nasce uma lista nova com os mesmos itens
+    rep = session.post(f"{BASE}/api/comparisons/{cid}/repeat", headers=auth)
+    assert rep.status_code == 201, rep.text
+    new_list = rep.json()
+    assert new_list["items_count"] == 1
+    items = session.get(f"{BASE}/api/list?list_id={new_list['list_id']}", headers=auth).json()
+    assert len(items) == 1 and items[0]["quantity"] == 2 and items[0]["checked"] is False
+    # dashboard: série mensal com 6 meses e o mês atual somando a economia
+    dash = session.get(f"{BASE}/api/dashboard", headers=auth).json()
+    series = dash["savings_by_month"]
+    assert len(series) == 6 and all("month" in x and "total" in x for x in series)
+    assert series[-1]["total"] >= 12.0

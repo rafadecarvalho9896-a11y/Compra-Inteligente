@@ -181,6 +181,7 @@ class Comparison(BaseDocument):
     savings: float = 0
     chosen_market: Optional[str] = None  # mercado onde ele comprou de fato (fluxo da aba Comparar)
     chosen_total: float = 0
+    items_snapshot: List[dict] = []  # itens da compra, p/ "refazer compra" mesmo se a lista mudar/sumir
     results: List[dict] = []
 
 
@@ -1127,9 +1128,13 @@ async def save_compare(region: Optional[str] = None, list_id: Optional[str] = No
             raise HTTPException(400, "Mercado não encontrado nesta comparação")
         chosen_market, chosen_total = chosen["supermarket"], chosen["total"]
         savings = chosen.get("savings_if_chosen", round(c["worst_total"] - chosen["total"], 2))
+    snap_items = [ListItem.from_mongo(d) for d in
+                  await db.list_items.find({"user_id": user.id, "list_id": lid}).to_list(500)]
     comp = Comparison(user_id=user.id, list_id=lid, items_count=c["items_count"], best_market=c["best_market"],
                       best_total=c["best_total"], worst_total=c["worst_total"], savings=savings,
                       chosen_market=chosen_market, chosen_total=chosen_total,
+                      items_snapshot=[{"product_id": i.product_id, "name": i.name, "brand": i.brand,
+                                       "size": i.size, "quantity": i.quantity} for i in snap_items],
                       results=[{k: r[k] for k in ("supermarket", "total", "found")} for r in c["results"]])
     res = await db.comparisons.insert_one(comp.to_mongo())
     comp.id = str(res.inserted_id)
@@ -1140,6 +1145,39 @@ async def save_compare(region: Optional[str] = None, list_id: Optional[str] = No
 async def comparisons(user: User = Depends(current_user)):
     docs = await db.comparisons.find({"user_id": user.id}).sort("created_at", -1).to_list(100)
     return [Comparison.from_mongo(d).out() for d in docs]
+
+
+@api.post("/comparisons/{cid}/repeat", status_code=201)
+async def repeat_comparison(cid: str, user: User = Depends(current_user)):
+    """Refazer compra: cria uma lista nova com os itens daquela compra."""
+    if not ObjectId.is_valid(cid):
+        raise HTTPException(404, "Compra não encontrada")
+    doc = await db.comparisons.find_one({"_id": ObjectId(cid), "user_id": user.id})
+    if not doc:
+        raise HTTPException(404, "Compra não encontrada")
+    comp = Comparison.from_mongo(doc)
+    snap = comp.items_snapshot or []
+    if not snap and comp.list_id:
+        snap = [{"product_id": i.product_id, "name": i.name, "brand": i.brand,
+                 "size": i.size, "quantity": i.quantity}
+                for i in [ListItem.from_mongo(d) for d in
+                          await db.list_items.find({"user_id": user.id, "list_id": comp.list_id}).to_list(500)]]
+    if not snap:
+        raise HTTPException(400, "Não dá para refazer: a lista original não existe mais")
+    when = comp.created_at[:10]
+    try:
+        label = datetime.strptime(when, "%Y-%m-%d").strftime("%d/%m")
+    except ValueError:
+        label = ""
+    lst = ShoppingList(user_id=user.id, name=f"Compra de {label}" if label else "Compra refeita")
+    res = await db.shopping_lists.insert_one(lst.to_mongo())
+    new_id = str(res.inserted_id)
+    for it in snap:
+        item = ListItem(user_id=user.id, list_id=new_id, product_id=it.get("product_id"),
+                        name=it.get("name", ""), brand=it.get("brand", ""), size=it.get("size", ""),
+                        quantity=int(it.get("quantity") or 1), checked=False)
+        await db.list_items.insert_one(item.to_mongo())
+    return {"list_id": new_id, "name": lst.name, "items_count": len(snap)}
 
 
 # ---------------- Deals & alerts ----------------
@@ -1211,9 +1249,20 @@ async def dashboard(user: User = Depends(current_user)):
     active_flyers = await db.flyers.count_documents({"valid_until": {"$gte": iso(now())}})
     list_count = await db.list_items.count_documents({"user_id": user.id})
     alerts = await list_alerts(user)
+    by_month: dict[str, float] = {}
+    for c in comps:
+        by_month[c.get("created_at", "")[:7]] = by_month.get(c.get("created_at", "")[:7], 0) + c.get("savings", 0)
+    months = []
+    cursor = now().replace(day=1)
+    for _ in range(6):
+        key = cursor.strftime("%Y-%m")
+        months.append({"month": key, "total": round(by_month.get(key, 0), 2)})
+        cursor = (cursor - timedelta(days=1)).replace(day=1)
+    months.reverse()
     return {
         "city": CITY, "region": user.region,
         "total_savings": round(sum(c.get("savings", 0) for c in comps), 2),
+        "savings_by_month": months,
         "comparisons_count": len(comps),
         "active_flyers": active_flyers,
         "markets_count": await db.supermarkets.count_documents({}),
