@@ -1,0 +1,98 @@
+import os, time, pytest, requests
+
+BASE = os.environ["EXPO_PUBLIC_BACKEND_URL"].rstrip("/")
+EMAIL = "teste@compra.com"
+PASS = "teste123"
+STAMP = str(int(time.time()))
+
+
+@pytest.fixture(scope="module")
+def session():
+    s = requests.Session(); s.headers.update({"Content-Type": "application/json"}); return s
+
+
+@pytest.fixture(scope="module")
+def auth(session):
+    r = session.post(f"{BASE}/api/auth/login", json={"email": EMAIL, "password": PASS})
+    if r.status_code != 200:
+        r = session.post(f"{BASE}/api/auth/register", json={"name": "Teste", "email": EMAIL, "password": PASS})
+    assert r.status_code in (200, 201), r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}", "Content-Type": "application/json"}
+
+
+@pytest.fixture(scope="module")
+def markets(session):
+    r = session.get(f"{BASE}/api/supermarkets"); assert r.status_code == 200
+    return r.json()
+
+
+def test_catalog_base_has_nescau(session, auth):
+    r = session.get(f"{BASE}/api/products", params={"q": "nescau"}, headers=auth)
+    assert r.status_code == 200
+    hits = [p for p in r.json() if p["brand"].lower() == "nescau"]
+    assert hits, "catálogo-base deveria conter Nescau"
+
+
+def test_create_product_dedupes(session, auth):
+    body = {"name": f"Produto Teste {STAMP}", "brand": "Marca Teste", "size": "300g", "category": "Mercearia"}
+    r1 = session.post(f"{BASE}/api/products", json=body, headers=auth)
+    assert r1.status_code == 201, r1.text
+    r2 = session.post(f"{BASE}/api/products", json=body, headers=auth)
+    assert r2.status_code == 201, r2.text
+    assert r1.json()["id"] == r2.json()["id"]
+
+
+def test_user_price_flow(session, auth, markets):
+    body = {"name": f"Produto Preço {STAMP}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
+    pid = session.post(f"{BASE}/api/products", json=body, headers=auth).json()["id"]
+    mid = markets[0]["id"]
+    r = session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": mid, "price": 9.90}, headers=auth)
+    assert r.status_code == 201, r.text
+    detail = session.get(f"{BASE}/api/products/{pid}", headers=auth).json()
+    mine = [c for c in detail["current"] if c["supermarket_id"] == mid]
+    assert len(mine) == 1 and mine[0]["price"] == 9.90 and mine[0]["source"] == "usuario"
+    # informar de novo atualiza em vez de duplicar
+    r = session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": mid, "price": 8.50}, headers=auth)
+    assert r.status_code == 201, r.text
+    detail = session.get(f"{BASE}/api/products/{pid}", headers=auth).json()
+    mine = [c for c in detail["current"] if c["supermarket_id"] == mid]
+    assert len(mine) == 1 and mine[0]["price"] == 8.50
+    # e o preço aparece como melhor preço na busca
+    found = [p for p in session.get(f"{BASE}/api/products", params={"q": f"Produto Preço {STAMP}"}, headers=auth).json()
+             if p["id"] == pid]
+    assert found and found[0]["best_price"] == 8.50
+
+
+def test_report_price_validation(session, auth, markets):
+    pid = session.get(f"{BASE}/api/products", params={"q": "nescau"}, headers=auth).json()[0]["id"]
+    r = session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": markets[0]["id"], "price": 0}, headers=auth)
+    assert r.status_code == 400
+    r = session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": "a" * 24, "price": 5}, headers=auth)
+    assert r.status_code == 404
+
+
+def test_user_price_counts_in_compare(session, auth, markets):
+    body = {"name": f"Produto Compare {STAMP}", "brand": "Marca Teste", "size": "1un", "category": "Outros"}
+    pid = session.post(f"{BASE}/api/products", json=body, headers=auth).json()["id"]
+    lst = session.post(f"{BASE}/api/lists", json={"name": f"Lista Teste {STAMP}"}, headers=auth)
+    assert lst.status_code == 201, lst.text
+    lid = lst.json()["id"]
+    try:
+        r = session.post(f"{BASE}/api/list/items", params={"list_id": lid}, json={"product_id": pid, "quantity": 2}, headers=auth)
+        assert r.status_code == 201, r.text
+        m1, m2 = markets[0]["id"], markets[1]["id"]
+        session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": m1, "price": 10.0}, headers=auth)
+        session.post(f"{BASE}/api/products/{pid}/prices", json={"supermarket_id": m2, "price": 6.0}, headers=auth)
+        comp = session.get(f"{BASE}/api/compare", params={"list_id": lid}, headers=auth)
+        assert comp.status_code == 200, comp.text
+        data = comp.json()
+        assert data["comparable_count"] == 1
+        assert data["best_total"] == 12.0 and data["worst_total"] == 20.0 and data["savings"] == 8.0
+    finally:
+        session.delete(f"{BASE}/api/lists/{lid}", headers=auth)
+
+
+def test_external_search_returns_list(session, auth):
+    r = session.get(f"{BASE}/api/products/external", params={"q": "nescau"}, headers=auth)
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)

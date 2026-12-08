@@ -14,6 +14,7 @@ import { makeStyles, useTheme } from "@/src/theme";
 import { useToast } from "@/src/toast";
 
 type P = { id: string; name: string; brand: string; size: string; best_price: number | null; best_market: string | null; offers_count: number };
+type Ext = { name: string; brand: string; size: string };
 
 export default function AddItem() {
   const insets = useSafeAreaInsets();
@@ -32,6 +33,16 @@ export default function AddItem() {
   if (q.trim()) params.set("q", q.trim());
   if (cat) params.set("category", cat);
   const { data, isLoading } = useApi<P[]>(`/products?${params.toString()}`);
+  const ext = useApi<Ext[]>(`/products/external?q=${encodeURIComponent(q.trim())}`, q.trim().length >= 3 && !cat);
+
+  const importExt = async (e: Ext) => {
+    try {
+      const p = await api<P>("/products", { method: "POST", body: { name: e.name, brand: e.brand, size: e.size } });
+      await add({ product_id: p.id, quantity: 1 }, p.name);
+    } catch (err: any) {
+      toast(err.message, "error");
+    }
+  };
 
   const add = async (body: object, label: string) => {
     try {
@@ -80,7 +91,32 @@ export default function AddItem() {
           keyExtractor={(p) => p.id}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 140 + insets.bottom, gap: 8 }}
-          ListEmptyComponent={<Text style={styles.none}>Nenhum produto no catálogo. Adicione manualmente abaixo.</Text>}
+          ListEmptyComponent={<Text style={styles.none}>Nenhum produto no catálogo com esse nome.</Text>}
+          ListFooterComponent={
+            q.trim().length >= 3 && !cat ? (
+              <View style={{ gap: 8, marginTop: 4 }}>
+                <Text style={styles.extTitle}>Achou na base mundial de produtos? Importe:</Text>
+                {ext.isLoading ? (
+                  <Text style={styles.none}>Buscando na base mundial…</Text>
+                ) : (ext.data ?? []).length === 0 ? (
+                  <Text style={styles.none}>Nada por lá também — cadastre manualmente abaixo.</Text>
+                ) : (
+                  (ext.data ?? []).map((e, i) => (
+                    <View key={`${e.name}-${e.brand}-${e.size}-${i}`} style={styles.row}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.name}>{e.name}</Text>
+                        <Text style={styles.meta}>{[e.brand, e.size].filter(Boolean).join(" · ") || "base mundial (Open Food Facts)"}</Text>
+                        <Text style={styles.best}>sem preço ainda — depois informe o preço na tela do produto</Text>
+                      </View>
+                      <Pressable testID={`add-external-button-${i}`} onPress={() => importExt(e)} style={styles.plus}>
+                        <Ionicons name="add" size={24} color={colors.onBrandPrimary} />
+                      </Pressable>
+                    </View>
+                  ))
+                )}
+              </View>
+            ) : undefined
+          }
           renderItem={({ item, index }) => (
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
@@ -107,10 +143,15 @@ export default function AddItem() {
             </View>
             <Button
               testID="manual-add-submit-button"
-              title="Adicionar à lista"
+              title="Cadastrar e adicionar à lista"
               disabled={!q.trim()}
-              onPress={() => {
-                add({ name: q.trim(), brand, size, quantity: 1 }, q.trim());
+              onPress={async () => {
+                try {
+                  const p = await api<P>("/products", { method: "POST", body: { name: q.trim(), brand, size } });
+                  await add({ product_id: p.id, quantity: 1 }, q.trim());
+                } catch {
+                  add({ name: q.trim(), brand, size, quantity: 1 }, q.trim());
+                }
                 setBrand("");
                 setSize("");
                 setManual(false);
@@ -143,6 +184,7 @@ const useStyles = makeStyles((c) => ({
   },
   searchInput: { flex: 1, fontSize: 16, color: c.onSurface, height: "100%" },
   none: { textAlign: "center", color: c.muted, padding: 24 },
+  extTitle: { fontSize: 13, fontWeight: "800", color: c.muted, marginTop: 8 },
   row: {
     backgroundColor: c.surfaceSecondary,
     borderRadius: 16,

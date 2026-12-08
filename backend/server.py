@@ -424,6 +424,102 @@ async def products(q: str = "", category: Optional[str] = None, user: User = Dep
     return out
 
 
+class ProductIn(BaseModel):
+    name: str
+    brand: str = ""
+    size: str = ""
+    category: str = "Outros"
+
+
+@api.post("/products", status_code=201)
+async def create_product(body: ProductIn, user: User = Depends(current_user)):
+    if not body.name.strip():
+        raise HTTPException(400, "Informe o nome do produto")
+    pid, _ = await match_product(body.name.strip(), body.brand.strip(), body.size.strip(),
+                                 body.category.strip() or "Outros")
+    doc = await db.products.find_one({"_id": ObjectId(pid)})
+    p = Product.from_mongo(doc)
+    offers = await current_offers([pid])
+    mk = await markets_map()
+    best = min(offers, key=lambda o: o.price) if offers else None
+    return {**p.out(), "offers_count": len({o.supermarket_id for o in offers}),
+            "best_price": best.price if best else None,
+            "best_market": mk[best.supermarket_id].name if best and best.supermarket_id in mk else None}
+
+
+def _off_fetch(q: str) -> dict:
+    import urllib.parse
+    import urllib.request
+    params = urllib.parse.urlencode({"q": q, "page_size": 15, "fields": "product_name,brands,quantity"})
+    req = urllib.request.Request(f"https://search.openfoodfacts.org/search?{params}",
+                                 headers={"User-Agent": "CompraInteligente/1.0 (comparador de precos)"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+async def search_open_food_facts(q: str) -> list[dict]:
+    """Busca nomes/marcas reais na base aberta Open Food Facts (não tem preços). Falha → []."""
+    try:
+        data = await asyncio.to_thread(_off_fetch, q)
+    except Exception:
+        return []
+    out, seen = [], set()
+    for it in data.get("hits", []):
+        name = (it.get("product_name") or "").strip()
+        if not name:
+            continue
+        brands = it.get("brands") or []
+        brand = ""
+        if isinstance(brands, list) and brands:
+            brand = re.sub(r"^\w{2}:", "", str(brands[0])).strip().title()
+        size = (it.get("quantity") or "").strip()
+        k = product_key(name, brand, size)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"name": name, "brand": brand, "size": size})
+    return out[:10]
+
+
+@api.get("/products/external")
+async def products_external(q: str, user: User = Depends(current_user)):
+    if len(q.strip()) < 3:
+        return []
+    return await search_open_food_facts(q.strip())
+
+
+class PriceIn(BaseModel):
+    supermarket_id: str
+    price: float
+
+
+@api.post("/products/{pid}/prices", status_code=201)
+async def report_price(pid: str, body: PriceIn, user: User = Depends(current_user)):
+    if not ObjectId.is_valid(pid) or not await db.products.find_one({"_id": ObjectId(pid)}, {"_id": 1}):
+        raise HTTPException(404, "Produto não encontrado")
+    if not ObjectId.is_valid(body.supermarket_id):
+        raise HTTPException(400, "Mercado inválido")
+    mk = await db.supermarkets.find_one({"_id": ObjectId(body.supermarket_id)}, {"name": 1})
+    if not mk:
+        raise HTTPException(404, "Mercado não encontrado")
+    if not (0 < body.price < 10000):
+        raise HTTPException(400, "Informe um preço válido")
+    start, end = now(), now() + timedelta(days=30)
+    existing = await db.offers.find_one({"product_id": pid, "supermarket_id": body.supermarket_id,
+                                          "source": "usuario", "valid_until": {"$gte": iso(start)}})
+    if existing:
+        await db.offers.update_one({"_id": existing["_id"]}, {"$set": {
+            "price": round(body.price, 2), "valid_from": iso(start), "valid_until": iso(end),
+            "updated_at": iso(start)}})
+        oid = str(existing["_id"])
+    else:
+        offer = Offer(product_id=pid, supermarket_id=body.supermarket_id, flyer_id=None,
+                      price=round(body.price, 2), regular_price=None, valid_from=iso(start),
+                      valid_until=iso(end), source="usuario", raw_name="Preço informado por usuário")
+        oid = str((await db.offers.insert_one(offer.to_mongo())).inserted_id)
+    return {"id": oid, "price": round(body.price, 2), "supermarket": mk["name"], "valid_until": iso(end)}
+
+
 @api.get("/categories")
 async def categories():
     return sorted(await db.products.distinct("category"))
@@ -1053,6 +1149,197 @@ SEED_PRODUCTS = [
     ("Papel Higiênico", "Neve", "12un", "Higiene", 22.9),
     ("Creme Dental", "Colgate", "90g", "Higiene", 4.5),
 ]
+# Catálogo-base SEM preços: produtos comuns de supermercado que podem nunca
+# aparecer em encartes. Eles entram na busca e nas listas; o preço chega depois
+# via encarte ou pelo botão "informar preço" (source="usuario").
+SEED_CATALOG = [
+    ("Achocolatado em Pó", "Nescau", "400g", "Mercearia"),
+    ("Achocolatado em Pó", "Toddy", "400g", "Mercearia"),
+    ("Achocolatado Líquido", "Toddynho", "200ml", "Mercearia"),
+    ("Arroz Branco Tipo 1", "Tio João", "1kg", "Mercearia"),
+    ("Arroz Parboilizado", "Camil", "5kg", "Mercearia"),
+    ("Arroz Integral", "Camil", "1kg", "Mercearia"),
+    ("Feijão Preto", "Camil", "1kg", "Mercearia"),
+    ("Feijão Fradinho", "Camil", "500g", "Mercearia"),
+    ("Lentilha", "Yoki", "500g", "Mercearia"),
+    ("Grão-de-Bico", "Yoki", "500g", "Mercearia"),
+    ("Açúcar Refinado", "União", "1kg", "Mercearia"),
+    ("Açúcar Cristal", "União", "1kg", "Mercearia"),
+    ("Açúcar Demerara", "União", "1kg", "Mercearia"),
+    ("Sal Refinado", "Cisne", "1kg", "Mercearia"),
+    ("Sal Grosso", "Cisne", "1kg", "Mercearia"),
+    ("Café em Grãos", "3 Corações", "500g", "Mercearia"),
+    ("Café Solúvel", "Nescafé", "200g", "Mercearia"),
+    ("Chá Mate", "Leão", "250g", "Mercearia"),
+    ("Óleo de Girassol", "Liza", "900ml", "Mercearia"),
+    ("Óleo de Canola", "Liza", "900ml", "Mercearia"),
+    ("Azeite de Oliva", "Gallo", "500ml", "Mercearia"),
+    ("Vinagre de Álcool", "Castelo", "750ml", "Mercearia"),
+    ("Macarrão Penne", "Renata", "500g", "Mercearia"),
+    ("Macarrão Parafuso", "Barilla", "500g", "Mercearia"),
+    ("Macarrão Instantâneo", "Nissin", "85g", "Mercearia"),
+    ("Massa para Lasanha", "Renata", "500g", "Mercearia"),
+    ("Farinha de Trigo", "Dona Benta", "1kg", "Mercearia"),
+    ("Farinha de Mandioca", "Yoki", "1kg", "Mercearia"),
+    ("Farinha de Rosca", "Yoki", "500g", "Mercearia"),
+    ("Fubá de Milho", "Yoki", "1kg", "Mercearia"),
+    ("Amido de Milho", "Maizena", "500g", "Mercearia"),
+    ("Fermento em Pó", "Royal", "100g", "Mercearia"),
+    ("Mistura para Bolo", "Dona Benta", "450g", "Mercearia"),
+    ("Molho de Tomate", "Pomarola", "300g", "Mercearia"),
+    ("Extrato de Tomate", "Elefante", "310g", "Mercearia"),
+    ("Ketchup", "Heinz", "397g", "Mercearia"),
+    ("Maionese", "Hellmann's", "500g", "Mercearia"),
+    ("Mostarda", "Heinz", "255g", "Mercearia"),
+    ("Atum em Lata", "Gomes da Costa", "170g", "Mercearia"),
+    ("Sardinha em Lata", "Gomes da Costa", "125g", "Mercearia"),
+    ("Milho Verde em Conserva", "Bonduelle", "200g", "Mercearia"),
+    ("Ervilha em Conserva", "Bonduelle", "200g", "Mercearia"),
+    ("Leite em Pó", "Ninho", "400g", "Mercearia"),
+    ("Leite Condensado", "Moça", "395g", "Mercearia"),
+    ("Creme de Leite", "Nestlé", "200g", "Mercearia"),
+    ("Biscoito Recheado", "Oreo", "90g", "Mercearia"),
+    ("Biscoito Cream Cracker", "Marilan", "350g", "Mercearia"),
+    ("Biscoito de Maisena", "Marilan", "350g", "Mercearia"),
+    ("Wafer Recheado", "Bauducco", "140g", "Mercearia"),
+    ("Chocolate em Barra", "Lacta", "90g", "Mercearia"),
+    ("Chocolate em Barra", "Nestlé", "90g", "Mercearia"),
+    ("Bombom Sortido", "Garoto", "250g", "Mercearia"),
+    ("Creme de Avelã", "Nutella", "350g", "Mercearia"),
+    ("Granola", "Mãe Terra", "250g", "Mercearia"),
+    ("Aveia em Flocos", "Quaker", "450g", "Mercearia"),
+    ("Cereal Matinal", "Sucrilhos Kellogg's", "510g", "Mercearia"),
+    ("Pipoca de Micro-ondas", "Yoki", "100g", "Mercearia"),
+    ("Batata Palha", "Yoki", "140g", "Mercearia"),
+    ("Mel Silvestre", "", "500g", "Mercearia"),
+    ("Geleia de Morango", "Queensberry", "320g", "Mercearia"),
+    ("Leite Desnatado", "Itambé", "1l", "Laticínios"),
+    ("Leite Semidesnatado", "Piracanjuba", "1l", "Laticínios"),
+    ("Leite Zero Lactose", "Itambé", "1l", "Laticínios"),
+    ("Iogurte Natural", "Nestlé", "170g", "Laticínios"),
+    ("Iogurte Grego", "Vigor", "100g", "Laticínios"),
+    ("Bebida Láctea Fermentada", "Yakult", "480ml", "Laticínios"),
+    ("Queijo Prato Fatiado", "", "1kg", "Laticínios"),
+    ("Queijo Minas Frescal", "", "500g", "Laticínios"),
+    ("Queijo Parmesão Ralado", "Vigor", "50g", "Laticínios"),
+    ("Requeijão Cremoso", "Vigor", "200g", "Laticínios"),
+    ("Cream Cheese", "Philadelphia", "150g", "Laticínios"),
+    ("Manteiga sem Sal", "Aviação", "200g", "Laticínios"),
+    ("Margarina", "Qualy", "500g", "Laticínios"),
+    ("Presunto Cozido Fatiado", "Sadia", "200g", "Laticínios"),
+    ("Peito de Peru Fatiado", "Sadia", "200g", "Laticínios"),
+    ("Mortadela", "Perdigão", "1kg", "Laticínios"),
+    ("Filé de Peito de Frango", "Sadia", "1kg", "Carnes"),
+    ("Coxa de Frango", "Perdigão", "1kg", "Carnes"),
+    ("Frango Inteiro Congelado", "Sadia", "1un", "Carnes"),
+    ("Linguiça Calabresa", "Perdigão", "1kg", "Carnes"),
+    ("Linguiça Toscana", "Perdigão", "1kg", "Carnes"),
+    ("Salsicha Hot Dog", "Perdigão", "500g", "Carnes"),
+    ("Bacon Fatiado", "Sadia", "250g", "Carnes"),
+    ("Carne Moída de Acém", "", "1kg", "Carnes"),
+    ("Alcatra Bovina", "", "1kg", "Carnes"),
+    ("Picanha Bovina", "", "1kg", "Carnes"),
+    ("Costela Bovina", "", "1kg", "Carnes"),
+    ("Fraldinha Bovina", "", "1kg", "Carnes"),
+    ("Lombo Suíno", "", "1kg", "Carnes"),
+    ("Costelinha Suína", "", "1kg", "Carnes"),
+    ("Filé de Tilápia Congelado", "", "500g", "Carnes"),
+    ("Camarão Congelado", "", "400g", "Carnes"),
+    ("Cebola", "", "1kg", "Hortifruti"),
+    ("Alho", "", "100g", "Hortifruti"),
+    ("Cenoura", "", "1kg", "Hortifruti"),
+    ("Abobrinha", "", "1kg", "Hortifruti"),
+    ("Pepino", "", "1kg", "Hortifruti"),
+    ("Pimentão Verde", "", "1kg", "Hortifruti"),
+    ("Beterraba", "", "1kg", "Hortifruti"),
+    ("Mandioca", "", "1kg", "Hortifruti"),
+    ("Batata Doce", "", "1kg", "Hortifruti"),
+    ("Milho Verde", "", "1un", "Hortifruti"),
+    ("Couve-Flor", "", "1un", "Hortifruti"),
+    ("Brócolis", "", "1un", "Hortifruti"),
+    ("Alface Crespa", "", "1un", "Hortifruti"),
+    ("Maçã Gala", "", "1kg", "Hortifruti"),
+    ("Uva Thompson sem Semente", "", "500g", "Hortifruti"),
+    ("Morango", "", "250g", "Hortifruti"),
+    ("Mamão Papaya", "", "1un", "Hortifruti"),
+    ("Abacaxi", "", "1un", "Hortifruti"),
+    ("Melancia", "", "1kg", "Hortifruti"),
+    ("Laranja Pera", "", "1kg", "Hortifruti"),
+    ("Limão Taiti", "", "1kg", "Hortifruti"),
+    ("Maracujá", "", "1kg", "Hortifruti"),
+    ("Manga Tommy", "", "1kg", "Hortifruti"),
+    ("Pão Francês", "", "1kg", "Padaria"),
+    ("Pão de Forma", "Wickbold", "500g", "Padaria"),
+    ("Pão Integral", "Wickbold", "500g", "Padaria"),
+    ("Bisnaguinha", "Pullman", "300g", "Padaria"),
+    ("Bolo Pronto", "Bauducco", "200g", "Padaria"),
+    ("Panettone", "Bauducco", "500g", "Padaria"),
+    ("Torrada", "Bauducco", "142g", "Padaria"),
+    ("Refrigerante Guaraná", "Antarctica", "2l", "Bebidas"),
+    ("Refrigerante de Laranja", "Fanta", "2l", "Bebidas"),
+    ("Refrigerante de Limão", "Sprite", "2l", "Bebidas"),
+    ("Refrigerante de Cola", "Pepsi", "2l", "Bebidas"),
+    ("Refrigerante de Cola Zero", "Coca-Cola", "2l", "Bebidas"),
+    ("Suco de Laranja", "Natural One", "900ml", "Bebidas"),
+    ("Suco de Caixinha", "Del Valle", "1l", "Bebidas"),
+    ("Água Mineral sem Gás", "Crystal", "500ml", "Bebidas"),
+    ("Água Mineral com Gás", "Crystal", "500ml", "Bebidas"),
+    ("Água Mineral sem Gás", "Bonafont", "1.5l", "Bebidas"),
+    ("Cerveja Pilsen Lata", "Skol", "350ml", "Bebidas"),
+    ("Cerveja Pilsen Lata", "Brahma", "350ml", "Bebidas"),
+    ("Cerveja Premium Lata", "Heineken", "350ml", "Bebidas"),
+    ("Vinho Tinto Suave", "", "750ml", "Bebidas"),
+    ("Energético", "Red Bull", "250ml", "Bebidas"),
+    ("Isotônico", "Gatorade", "500ml", "Bebidas"),
+    ("Água de Coco", "Kero Coco", "1l", "Bebidas"),
+    ("Chá Pronto Mate", "Matte Leão", "1.5l", "Bebidas"),
+    ("Pizza Congelada", "Sadia", "460g", "Congelados"),
+    ("Lasanha Congelada", "Sadia", "600g", "Congelados"),
+    ("Hambúrguer Bovino", "Sadia", "672g", "Congelados"),
+    ("Nuggets de Frango", "Sadia", "300g", "Congelados"),
+    ("Batata Frita Congelada", "McCain", "1.5kg", "Congelados"),
+    ("Pão de Queijo Congelado", "Forno de Minas", "1kg", "Congelados"),
+    ("Sorvete de Creme", "Kibon", "1.5l", "Congelados"),
+    ("Açaí Congelado", "", "500g", "Congelados"),
+    ("Sabão em Pó", "Tixan", "1.6kg", "Limpeza"),
+    ("Sabão Líquido para Roupas", "Omo", "3l", "Limpeza"),
+    ("Amaciante Concentrado", "Downy", "1l", "Limpeza"),
+    ("Amaciante", "Comfort", "1l", "Limpeza"),
+    ("Água Sanitária", "Qboa", "1l", "Limpeza"),
+    ("Desinfetante", "Pinho Sol", "1l", "Limpeza"),
+    ("Limpador Multiuso", "Veja", "500ml", "Limpeza"),
+    ("Álcool 70%", "", "1l", "Limpeza"),
+    ("Esponja de Aço", "Bombril", "8un", "Limpeza"),
+    ("Esponja de Cozinha", "Scotch-Brite", "3un", "Limpeza"),
+    ("Saco de Lixo", "", "30l", "Limpeza"),
+    ("Papel Toalha", "Scott", "2un", "Limpeza"),
+    ("Sabão em Barra", "Ypê", "5un", "Limpeza"),
+    ("Shampoo", "Seda", "325ml", "Higiene"),
+    ("Condicionador", "Seda", "325ml", "Higiene"),
+    ("Sabonete em Barra", "Dove", "90g", "Higiene"),
+    ("Sabonete Líquido", "Nivea", "250ml", "Higiene"),
+    ("Desodorante Aerosol", "Rexona", "150ml", "Higiene"),
+    ("Creme Dental", "Sensodyne", "90g", "Higiene"),
+    ("Escova de Dentes", "Colgate", "1un", "Higiene"),
+    ("Fio Dental", "Oral-B", "50m", "Higiene"),
+    ("Enxaguante Bucal", "Listerine", "500ml", "Higiene"),
+    ("Papel Higiênico", "Personal", "12un", "Higiene"),
+    ("Absorvente", "Always", "16un", "Higiene"),
+    ("Protetor Solar FPS 50", "Nivea", "200ml", "Higiene"),
+    ("Hidratante Corporal", "Nivea", "400ml", "Higiene"),
+    ("Aparelho de Barbear", "Gillette", "2un", "Higiene"),
+    ("Fralda Infantil M", "Pampers", "32un", "Bebê"),
+    ("Fralda Infantil G", "Huggies", "28un", "Bebê"),
+    ("Lenço Umedecido", "Huggies", "48un", "Bebê"),
+    ("Fórmula Infantil", "Nan", "800g", "Bebê"),
+    ("Fórmula Infantil", "Aptamil", "800g", "Bebê"),
+    ("Cereal Infantil", "Mucilon", "360g", "Bebê"),
+    ("Ração para Cães", "Pedigree", "10kg", "Pet"),
+    ("Ração para Gatos", "Whiskas", "3kg", "Pet"),
+    ("Sachê para Gatos", "Whiskas", "85g", "Pet"),
+    ("Sachê para Cães", "Pedigree", "100g", "Pet"),
+    ("Areia Sanitária para Gatos", "", "4kg", "Pet"),
+]
 
 
 async def seed():
@@ -1070,6 +1357,11 @@ async def seed():
         pid = str(d["_id"]) if d else str((await db.products.insert_one(Product(
             key=key, name=name, brand=brand, size=norm_size(size), category=cat).to_mongo())).inserted_id)
         pids.append((pid, base))
+    for name, brand, size, cat in SEED_CATALOG:
+        key = product_key(name, brand, size)
+        if not await db.products.find_one({"key": key}, {"_id": 1}):
+            await db.products.insert_one(Product(
+                key=key, name=name, brand=brand, size=norm_size(size), category=cat).to_mongo())
     today = now().replace(hour=0, minute=0, second=0, microsecond=0)
     offers = []
     for mi, (mid, mname) in enumerate(mids):

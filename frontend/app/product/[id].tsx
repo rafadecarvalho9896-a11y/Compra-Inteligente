@@ -9,7 +9,7 @@ import { useActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, shortDate } from "@/src/api";
 import { MarketLogo } from "@/src/components/market-logo";
 import { ScreenHeader } from "@/src/components/screen-header";
-import { Badge, Button, Loading, PressableScale } from "@/src/components/ui";
+import { Badge, Button, Chips, Loading, PressableScale } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
 import { makeStyles, useTheme } from "@/src/theme";
 import { useToast } from "@/src/toast";
@@ -34,7 +34,29 @@ export default function ProductScreen() {
   const qc = useQueryClient();
   const activeListId = useActiveListId();
   const { data, isLoading } = useApi<Detail>(`/products/${id}`);
+  const markets = useApi<{ id: string; name: string }[]>("/supermarkets");
   const [target, setTarget] = useState("");
+  const [marketId, setMarketId] = useState<string | null>(null);
+  const [seenPrice, setSeenPrice] = useState("");
+  const [reporting, setReporting] = useState(false);
+
+  const reportPrice = async () => {
+    const v = parseFloat(seenPrice.replace(",", "."));
+    if (!marketId) return toast("Escolha o mercado onde você viu o preço", "error");
+    if (!v || v <= 0) return toast("Informe um preço válido", "error");
+    setReporting(true);
+    try {
+      await api(`/products/${id}/prices`, { method: "POST", body: { supermarket_id: marketId, price: v } });
+      qc.invalidateQueries({ queryKey: [`/products/${id}`] });
+      invalidateListQueries(qc);
+      setSeenPrice("");
+      toast(`Preço de ${money(v)} registrado — vale por 30 dias`);
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setReporting(false);
+    }
+  };
 
   const addToList = async () => {
     try {
@@ -84,6 +106,7 @@ export default function ProductScreen() {
                 <Text style={styles.market}>{o.supermarket}</Text>
                 <Text style={styles.meta}>
                   {o.region} · válido até {shortDate(o.valid_until)} · atualizado {shortDate(o.updated_at)}
+                  {o.source === "usuario" ? " · preço informado por usuário" : ""}
                 </Text>
               </View>
               <View style={{ alignItems: "flex-end" }}>
@@ -92,6 +115,27 @@ export default function ProductScreen() {
               </View>
             </View>
           ))}
+
+          <Text style={styles.section}>Viu esse produto em um mercado? Informe o preço</Text>
+          <Chips
+            options={(markets.data ?? []).map((m) => ({ label: m.name, value: m.id as string | null }))}
+            value={marketId}
+            onChange={setMarketId}
+            testIDPrefix="price-market-chip"
+          />
+          <View style={styles.alertRow}>
+            <TextInput
+              testID="report-price-input"
+              value={seenPrice}
+              onChangeText={setSeenPrice}
+              placeholder="Preço que você viu (R$)"
+              keyboardType="decimal-pad"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+            />
+            <Button testID="report-price-button" title="Salvar" icon="pricetag" onPress={reportPrice} loading={reporting} />
+          </View>
+          <Text style={styles.muted}>O preço informado vale por 30 dias, entra nas comparações e aparece marcado como “informado por usuário”.</Text>
 
           {data.history.length > 1 && (
             <>
