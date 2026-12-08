@@ -1122,16 +1122,6 @@ async def dashboard(user: User = Depends(current_user)):
     }
 
 
-@api.post("/admin/limpar-exemplos")
-async def limpar_exemplos(user: User = Depends(current_user)):
-    """Temporário (2026-12-08): apaga ofertas/encartes de exemplo em produção."""
-    if user.email != "coletor@comprainteligente.app":
-        raise HTTPException(403, "Sem permissão")
-    of = await db.offers.delete_many({"source": "exemplo"})
-    fl = await db.flyers.delete_many({"source": "exemplo"})
-    return {"offers_removed": of.deleted_count, "flyers_removed": fl.deleted_count}
-
-
 # ---------------- Seed (sample data for Juiz de Fora) ----------------
 SEED_MARKETS = [
     ("Bahamas Supermercados", "Av. Barão do Rio Branco, Centro", "Centro", "#E3262E"),
