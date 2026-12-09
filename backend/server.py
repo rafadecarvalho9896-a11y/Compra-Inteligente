@@ -388,8 +388,8 @@ async def current_offers(product_ids: Optional[list[str]] = None, region: Option
 
 
 GENERIC_ITEMS = [
-    ("Arroz", "5kg", "Mercearia"), ("Feijão carioca", "1kg", "Mercearia"),
-    ("Feijão preto", "1kg", "Mercearia"), ("Açúcar", "1kg", "Mercearia"),
+    ("Arroz", "5kg", "Mercearia"), ("Feijão", "1kg", "Mercearia"),
+    ("Açúcar", "1kg", "Mercearia"),
     ("Café", "500g", "Mercearia"), ("Leite", "1L", "Laticínios"),
     ("Leite em pó", "400g", "Mercearia"), ("Óleo de soja", "900ml", "Mercearia"),
     ("Farinha de trigo", "1kg", "Mercearia"), ("Macarrão", "500g", "Mercearia"),
