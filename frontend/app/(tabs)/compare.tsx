@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useActiveListId } from "@/src/active-list";
 import { api, money } from "@/src/api";
+import { MarketLogo } from "@/src/components/market-logo";
 import { ScreenHeader } from "@/src/components/screen-header";
 import { Badge, Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi, useRegions } from "@/src/hooks";
@@ -18,10 +19,12 @@ type Result = {
   supermarket_id: string;
   supermarket: string;
   region: string;
+  color: string;
   total: number;
+  savings_if_chosen: number;
   found: number;
   missing: string[];
-  lines: { name: string; quantity: number; unit_price: number; subtotal: number }[];
+  lines: { name: string; quantity: number; unit_price: number; subtotal: number; product?: string; equivalent?: boolean }[];
 };
 type Comp = {
   items_count: number;
@@ -32,7 +35,7 @@ type Comp = {
   best_total: number;
   worst_total: number;
   savings: number;
-  best_mix: { total: number; lines: { name: string; quantity: number; supermarket: string; unit_price: number }[] };
+  best_mix: { total: number; lines: { name: string; quantity: number; supermarket: string; unit_price: number; product?: string }[] };
 };
 
 export default function CompareScreen() {
@@ -46,6 +49,7 @@ export default function CompareScreen() {
   const activeListId = useActiveListId();
   const [region, setRegion] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const params = new URLSearchParams();
   if (region) params.set("region", region);
@@ -53,13 +57,27 @@ export default function CompareScreen() {
   const qs = params.toString() ? `?${params.toString()}` : "";
   const { data, isLoading, refetch, isRefetching } = useApi<Comp>(`/compare${qs}`);
 
-  const save = async () => {
+  const selectedResult = data?.results.find((r) => r.supermarket_id === selected) ?? null;
+  const discount = selectedResult ? Math.max(0, selectedResult.savings_if_chosen ?? 0) : 0;
+
+  const confirm = async () => {
+    if (!selectedResult) {
+      toast("Toque em um mercado da lista para escolher onde você comprou", "error");
+      return;
+    }
     setSaving(true);
     try {
-      await api(`/compare/save${qs}`, { method: "POST" });
+      const comp = await api<{ savings: number; chosen_market: string | null }>(`/compare/save${qs}`, {
+        method: "POST",
+        body: { supermarket_id: selectedResult.supermarket_id },
+      });
       qc.invalidateQueries({ queryKey: ["/dashboard"] });
       qc.invalidateQueries({ queryKey: ["/comparisons"] });
-      toast("Comparação salva no histórico!");
+      toast(
+        comp.savings > 0
+          ? `Compra confirmada! ${money(comp.savings)} somados ao seu saldo de economia 🎉`
+          : "Compra confirmada e registrada no histórico",
+      );
     } catch (e: any) {
       toast(e.message, "error");
     } finally {
@@ -89,9 +107,12 @@ export default function CompareScreen() {
           <>
             <Animated.View entering={FadeInDown} style={styles.hero} testID="compare-best-card">
               <Badge text="MENOR PREÇO DA CESTA" tone="accent" />
-              <Text testID="compare-best-market" style={styles.heroMarket}>
-                {data.best_market}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 4 }}>
+                {data.best_market ? <MarketLogo name={data.best_market} color={data.results[0]?.color} size={48} /> : null}
+                <Text testID="compare-best-market" style={styles.heroMarket}>
+                  {data.best_market}
+                </Text>
+              </View>
               <Text testID="compare-best-total" style={styles.heroTotal}>
                 {money(data.best_total)}
               </Text>
@@ -113,15 +134,29 @@ export default function CompareScreen() {
             )}
 
             <Text style={styles.section}>Ranking dos mercados</Text>
+            <Text style={styles.hint}>A escolha é sua: toque no mercado onde você comprou — o mais barato ou qualquer outro — e confirme para o desconto cair no seu saldo de economia.</Text>
             {data.results.map((r, i) => {
               const complete = r.found === n;
               const isOpen = open === r.supermarket_id;
+              const isSelected = selected === r.supermarket_id;
               return (
-                <Animated.View key={r.supermarket_id} entering={FadeInDown.delay(i * 60)} style={[styles.card, i === 0 && styles.cardBest]}>
-                  <Pressable testID={`compare-market-${i}`} onPress={() => setOpen(isOpen ? null : r.supermarket_id)} style={styles.cardHead}>
-                    <View style={[styles.rank, i === 0 && styles.rankBest]}>
-                      <Text style={[styles.rankText, i === 0 && styles.rankTextBest]}>{i + 1}º</Text>
+                <Animated.View key={r.supermarket_id} entering={FadeInDown.delay(i * 60)} style={[styles.card, i === 0 && styles.cardBest, isSelected && styles.cardSelected]}>
+                  <Pressable
+                    testID={`compare-market-${i}`}
+                    onPress={() => {
+                      setSelected(r.supermarket_id);
+                      setOpen(isOpen ? null : r.supermarket_id);
+                    }}
+                    style={styles.cardHead}
+                  >
+                    <View style={[styles.rank, i === 0 && styles.rankBest, isSelected && styles.rankSelected]}>
+                      {isSelected ? (
+                        <Ionicons name="checkmark" size={20} color={colors.onBrandSecondary} />
+                      ) : (
+                        <Text style={[styles.rankText, i === 0 && styles.rankTextBest]}>{i + 1}º</Text>
+                      )}
                     </View>
+                    <MarketLogo name={r.supermarket} color={r.color} size={42} />
                     <View style={styles.info}>
                       <Text style={styles.market} numberOfLines={2}>
                         {r.supermarket}
@@ -142,9 +177,17 @@ export default function CompareScreen() {
                     <View style={styles.lines}>
                       {r.lines.map((l, li) => (
                         <View key={`${l.name}-${li}`} style={styles.line}>
-                          <Text style={styles.lineName} numberOfLines={1}>
-                            {l.quantity}x {l.name}
-                          </Text>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.lineName} numberOfLines={1}>
+                              {l.quantity}x {l.name}
+                            </Text>
+                            {l.product && (
+                              <Text style={styles.lineProduct} numberOfLines={1}>
+                                {l.product}
+                                {l.equivalent ? " · tamanho equivalente" : ""}
+                              </Text>
+                            )}
+                          </View>
                           <Text style={styles.lineVal}>{money(l.subtotal)}</Text>
                         </View>
                       ))}
@@ -162,12 +205,30 @@ export default function CompareScreen() {
                 {data.best_mix.lines.map((l, li) => (
                   <Text key={`${l.name}-${li}`} style={styles.mixLine} numberOfLines={1}>
                     {l.quantity}x {l.name} — {money(l.unit_price)} no {l.supermarket}
+                    {l.product ? ` (${l.product})` : ""}
                   </Text>
                 ))}
               </View>
             )}
 
-            <Button testID="compare-save-button" title="Salvar no histórico" icon="bookmark" onPress={save} loading={saving} />
+            {selectedResult && selectedResult.found < n && (
+              <Text style={styles.hint}>
+                Nesse mercado faltam {n - selectedResult.found} {n - selectedResult.found === 1 ? "item" : "itens"} da lista — a economia conta só os itens que ele tem.
+              </Text>
+            )}
+            <Button
+              testID="compare-confirm-button"
+              title={
+                selectedResult
+                  ? discount > 0
+                    ? `Confirmar compra no ${selectedResult.supermarket} · +${money(discount)}`
+                    : `Confirmar compra no ${selectedResult.supermarket}`
+                  : "Escolha um mercado para confirmar a compra"
+              }
+              icon="checkmark-circle"
+              onPress={confirm}
+              loading={saving}
+            />
           </>
         )}
       </ScrollView>
@@ -185,6 +246,9 @@ const useStyles = makeStyles((c) => ({
   warn: { flexDirection: "row", gap: 8, backgroundColor: c.accentSoft, padding: 12, borderRadius: 12 },
   warnText: { flex: 1, color: c.onAccentSoft, fontSize: 13 },
   section: { fontSize: 18, fontWeight: "900", color: c.onSurface, marginTop: 4 },
+  hint: { color: c.muted, fontSize: 13, marginTop: -6 },
+  cardSelected: { borderColor: c.brandSecondary, borderWidth: 2 },
+  rankSelected: { backgroundColor: c.brandSecondary },
   card: { backgroundColor: c.surfaceSecondary, borderRadius: 16, borderWidth: 1, borderColor: c.border, overflow: "hidden" },
   cardBest: { borderColor: c.brandSecondary, borderWidth: 2 },
   cardHead: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14 },
@@ -199,6 +263,7 @@ const useStyles = makeStyles((c) => ({
   total: { fontSize: 18, fontWeight: "900", color: c.onSurface },
   incomplete: { fontSize: 11, color: c.warning, fontWeight: "700" },
   lines: { borderTopWidth: 1, borderTopColor: c.divider, padding: 14, gap: 6 },
+  lineProduct: { fontSize: 11, color: c.muted, fontWeight: "600" },
   line: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   lineName: { flex: 1, color: c.onSurfaceSecondary },
   lineVal: { fontWeight: "700", color: c.onSurface },
