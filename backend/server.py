@@ -162,6 +162,7 @@ class ListItem(BaseDocument):
     user_id: str
     list_id: Optional[str] = None
     product_id: Optional[str] = None
+    generic: bool = False  # item padrão sem marca: casa com a marca mais barata de cada mercado
     name: str
     brand: str = ""
     size: str = ""
@@ -384,6 +385,125 @@ async def current_offers(product_ids: Optional[list[str]] = None, region: Option
         ids = [str(d["_id"]) async for d in db.supermarkets.find({"region": region}, {"_id": 1})]
         q["supermarket_id"] = {"$in": ids}
     return [Offer.from_mongo(d) for d in await db.offers.find(q).to_list(5000)]
+
+
+GENERIC_ITEMS = [
+    ("Arroz", "5kg", "Mercearia"), ("Feijão carioca", "1kg", "Mercearia"),
+    ("Feijão preto", "1kg", "Mercearia"), ("Açúcar", "1kg", "Mercearia"),
+    ("Café", "500g", "Mercearia"), ("Leite", "1L", "Laticínios"),
+    ("Leite em pó", "400g", "Mercearia"), ("Óleo de soja", "900ml", "Mercearia"),
+    ("Farinha de trigo", "1kg", "Mercearia"), ("Macarrão", "500g", "Mercearia"),
+    ("Molho de tomate", "340g", "Mercearia"), ("Sal", "1kg", "Mercearia"),
+    ("Azeite", "500ml", "Mercearia"), ("Manteiga", "200g", "Laticínios"),
+    ("Queijo muçarela", "400g", "Laticínios"), ("Presunto", "400g", "Laticínios"),
+    ("Pão de forma", "400g", "Padaria"), ("Ovos", "12un", "Mercearia"),
+    ("Frango", "1kg", "Carnes"), ("Carne moída", "1kg", "Carnes"),
+    ("Refrigerante", "2L", "Bebidas"), ("Cerveja", "350ml", "Bebidas"),
+    ("Água mineral", "1,5L", "Bebidas"), ("Suco", "1L", "Bebidas"),
+    ("Achocolatado", "400g", "Mercearia"), ("Biscoito", "400g", "Mercearia"),
+    ("Milho verde", "200g", "Mercearia"), ("Atum", "170g", "Mercearia"),
+    ("Vinagre", "750ml", "Mercearia"), ("Maionese", "500g", "Mercearia"),
+    ("Ketchup", "400g", "Mercearia"), ("Sabão em pó", "1kg", "Limpeza"),
+    ("Detergente", "500ml", "Limpeza"), ("Amaciante", "2L", "Limpeza"),
+    ("Água sanitária", "1L", "Limpeza"), ("Papel higiênico", "12un", "Higiene"),
+    ("Shampoo", "350ml", "Higiene"), ("Creme dental", "90g", "Higiene"),
+    ("Desodorante", "150ml", "Higiene"),
+]
+GENERIC_CATEGORY = {}
+
+
+def _generic_category(name: str) -> str:
+    if not GENERIC_CATEGORY:
+        GENERIC_CATEGORY.update({norm_text(n): c for n, _, c in GENERIC_ITEMS})
+    return GENERIC_CATEGORY.get(norm_text(name), "Outros")
+
+
+_SIZE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml|un|unid|unidades|dz|duzia)")
+
+
+def parse_amount(size: str):
+    """'5kg' -> (5000, 'mass'); '1,5L' -> (1500, 'vol'); '12un' -> (12, 'count'); None se não der."""
+    m = _SIZE_RE.search(norm_text(size or ""))
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", "."))
+    u = m.group(2)
+    if u == "kg":
+        return (v * 1000, "mass")
+    if u == "g":
+        return (v, "mass")
+    if u == "l":
+        return (v * 1000, "vol")
+    if u == "ml":
+        return (v, "vol")
+    if u in ("dz", "duzia"):
+        return (v * 12, "count")
+    return (v, "count")
+
+
+def generic_candidates(base_name: str, products: list) -> list:
+    """Produtos cujo nome contém os termos do item genérico (sem marca)."""
+    toks = [t for t in norm_text(base_name).split() if len(t) > 2]
+    if not toks:
+        toks = norm_text(base_name).split()
+    out = []
+    for p in products:
+        pname = norm_text(p.name)
+        if all(t in pname for t in toks):
+            if "integral" in pname and "integral" not in toks:
+                continue  # 'Arroz' não casa com arroz integral: é outro produto
+            out.append(p)
+    return out
+
+
+def effective_price(offer_price: float, prod_size: str, target_size: str):
+    """Preço do produto ajustado pro tamanho do item genérico.
+
+    Retorna (preço, tamanho_equivalente) ou None se incompatível. Tamanhos
+    diferentes da mesma família (g/kg, ml/L, un) entram pelo preço por
+    kg/L/unidade e são marcados como equivalentes.
+    """
+    pa, ta = parse_amount(prod_size), parse_amount(target_size)
+    if pa and ta:
+        if pa[1] != ta[1] or pa[0] <= 0:
+            return None
+        return (round(offer_price * ta[0] / pa[0], 2), pa[0] != ta[0])
+    if target_size and norm_text(prod_size) == norm_text(target_size):
+        return (offer_price, False)
+    return None
+
+
+def generic_market_prices(item, candidates: list, offers_by_pid: dict) -> dict:
+    """{market_id: {price, product, equivalent}} com a marca mais barata por mercado."""
+    out: dict[str, dict] = {}
+    for p in candidates:
+        for o in offers_by_pid.get(p.id, []):
+            ep = effective_price(o.price, p.size, item.size)
+            if not ep:
+                continue
+            price, equiv = ep
+            cur = out.get(o.supermarket_id)
+            if cur is None or price < cur["price"]:
+                out[o.supermarket_id] = {
+                    "price": price, "equivalent": equiv,
+                    "product": " ".join(x for x in (p.name, p.brand, p.size) if x)}
+    return out
+
+
+async def compute_generic_prices(gen_items: list) -> dict:
+    """Preços por mercado de todos os itens genéricos de uma lista."""
+    if not gen_items:
+        return {}
+    all_products = [Product.from_mongo(d) for d in await db.products.find({}).to_list(2000)]
+    cand_by_item, cand_ids = {}, set()
+    for gi in gen_items:
+        cands = generic_candidates(gi.name, all_products)
+        cand_by_item[gi.id] = cands
+        cand_ids.update(p.id for p in cands)
+    by_pid: dict[str, list] = {}
+    for o in await current_offers(sorted(cand_ids)):
+        by_pid.setdefault(o.product_id, []).append(o)
+    return {gi.id: generic_market_prices(gi, cand_by_item[gi.id], by_pid) for gi in gen_items}
 
 
 def cheapest_by_product_market(offers: list[Offer]) -> dict[tuple[str, str], Offer]:
@@ -936,6 +1056,7 @@ async def delete_list(lid: str, user: User = Depends(current_user)):
 # ---------------- Shopping list items ----------------
 class ListItemIn(BaseModel):
     product_id: Optional[str] = None
+    generic: bool = False
     name: Optional[str] = None
     brand: str = ""
     size: str = ""
@@ -947,6 +1068,12 @@ class ListItemPatch(BaseModel):
     checked: Optional[bool] = None
 
 
+@api.get("/generics")
+async def generics(user: User = Depends(current_user)):
+    """Itens padrão sem marca, pra montar a lista pelo produto e não pela marca."""
+    return [{"name": n, "size": sz, "category": c} for n, sz, c in GENERIC_ITEMS]
+
+
 @api.get("/list")
 async def get_list(list_id: Optional[str] = None, user: User = Depends(current_user)):
     lid = await resolve_list_id(user, list_id)
@@ -954,6 +1081,7 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
              await db.list_items.find({"user_id": user.id, "list_id": lid}).sort("created_at", 1).to_list(500)]
     pids = [i.product_id for i in items if i.product_id]
     cur = cheapest_by_product_market(await current_offers(pids))
+    gen_prices = await compute_generic_prices([i for i in items if i.generic and not i.product_id])
     mk = await markets_map()
     pinfo = {}
     if pids:
@@ -962,6 +1090,20 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
             pinfo[str(d["_id"])] = {"category": d.get("category", "Outros")}
     out = []
     for i in items:
+        if i.generic and not i.product_id:
+            gp = gen_prices.get(i.id, {})
+            prices = sorted(
+                ({"supermarket_id": mid, "supermarket": mk[mid].name, "price": v["price"],
+                  "product": v["product"], "equivalent": v["equivalent"]}
+                 for mid, v in gp.items() if mid in mk),
+                key=lambda x: x["price"])
+            b = prices[0] if prices else None
+            out.append({**i.out(), "best_price": b["price"] if b else None,
+                        "best_market": b["supermarket"] if b else None,
+                        "best_product": b["product"] if b else None,
+                        "category": _generic_category(i.name),
+                        "prices": prices})
+            continue
         prices = sorted(
             ({"supermarket_id": mid, "supermarket": mk[mid].name, "price": o.price}
              for (pid, mid), o in cur.items() if pid == i.product_id and mid in mk),
@@ -970,6 +1112,7 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
         info = pinfo.get(i.product_id or "", {})
         out.append({**i.out(), "best_price": b["price"] if b else None,
                     "best_market": b["supermarket"] if b else None,
+                    "best_product": None,
                     "category": info.get("category", "Outros"),
                     "prices": prices})
     return out
@@ -978,6 +1121,21 @@ async def get_list(list_id: Optional[str] = None, user: User = Depends(current_u
 @api.post("/list/items", status_code=201)
 async def add_item(data: ListItemIn, list_id: Optional[str] = None, user: User = Depends(current_user)):
     lid = await resolve_list_id(user, list_id)
+    if data.generic:
+        if not (data.name or "").strip():
+            raise HTTPException(400, "Informe o nome do item")
+        existing = await db.list_items.find_one(
+            {"user_id": user.id, "list_id": lid, "generic": True,
+             "name": data.name.strip(), "size": data.size.strip()})
+        if existing:
+            await db.list_items.update_one({"_id": existing["_id"]}, {"$inc": {"quantity": data.quantity}})
+            return ListItem.from_mongo(await db.list_items.find_one({"_id": existing["_id"]})).out()
+        item = ListItem(user_id=user.id, list_id=lid, product_id=None, generic=True,
+                        name=data.name.strip(), brand="", size=data.size.strip(),
+                        quantity=data.quantity)
+        res = await db.list_items.insert_one(item.to_mongo())
+        item.id = str(res.inserted_id)
+        return item.out()
     if data.product_id:
         if not ObjectId.is_valid(data.product_id):
             raise HTTPException(400, "Produto inválido")
@@ -1041,27 +1199,43 @@ async def compute_comparison(user: User, region: Optional[str], list_id: Optiona
     items = [ListItem.from_mongo(d) for d in
              await db.list_items.find({"user_id": user.id, "list_id": lid}).to_list(500)]
     linked = [i for i in items if i.product_id]
+    generics = [i for i in items if i.generic and not i.product_id]
+    priced = linked + generics
     mk = await markets_map()
     if region:
         mk = {k: v for k, v in mk.items() if v.region == region}
     best = cheapest_by_product_market(await current_offers([i.product_id for i in linked]))
+    gen_prices = await compute_generic_prices(generics)
+
+    def price_for(item, mid):
+        """Preço do item num mercado: produto exato ou marca mais barata (genérico)."""
+        if item.product_id:
+            o = best.get((item.product_id, mid))
+            return {"price": o.price, "product": None, "equivalent": False} if o else None
+        return gen_prices.get(item.id, {}).get(mid)
+
     results = []
     for mid, m in mk.items():
         total, found, missing, lines = 0.0, 0, [], []
-        for i in linked:
+        for i in priced:
             label = " ".join(x for x in (i.name, i.brand, i.size) if x)
-            o = best.get((i.product_id, mid))
-            if o:
-                total += o.price * i.quantity
+            pf = price_for(i, mid)
+            if pf:
+                total += pf["price"] * i.quantity
                 found += 1
-                lines.append({"name": label, "quantity": i.quantity, "unit_price": o.price,
-                              "subtotal": round(o.price * i.quantity, 2)})
+                line = {"name": label, "quantity": i.quantity, "unit_price": pf["price"],
+                        "subtotal": round(pf["price"] * i.quantity, 2)}
+                if pf.get("product"):
+                    line["product"] = pf["product"]
+                if pf.get("equivalent"):
+                    line["equivalent"] = True
+                lines.append(line)
             else:
                 missing.append(label)
         if found:
             results.append({"supermarket_id": mid, "supermarket": m.name, "region": m.region, "color": m.color,
                             "total": round(total, 2), "found": found, "missing": missing, "lines": lines})
-    n = len(linked)
+    n = len(priced)
     # rank: markets with full coverage first, then cheaper
     results.sort(key=lambda r: (-r["found"], r["total"]))
     complete = [r for r in results if r["found"] == n] if n else []
@@ -1069,32 +1243,37 @@ async def compute_comparison(user: User, region: Optional[str], list_id: Optiona
     worst_total = max((r["total"] for r in complete), default=best_r["total"] if best_r else 0)
     # best mix: cheapest per item across markets
     mix_total, mix_lines = 0.0, []
-    for i in linked:
-        cands = [(o, mk[o.supermarket_id]) for (pid, mid), o in best.items() if pid == i.product_id and mid in mk]
+    for i in priced:
+        cands = [(pf, mk[mid]) for mid in mk if (pf := price_for(i, mid))]
         if cands:
-            o, m = min(cands, key=lambda c: c[0].price)
-            mix_total += o.price * i.quantity
-            mix_lines.append({"name": " ".join(x for x in (i.name, i.brand, i.size) if x), "quantity": i.quantity, "supermarket": m.name, "unit_price": o.price})
+            pf, m = min(cands, key=lambda c: c[0]["price"])
+            mix_total += pf["price"] * i.quantity
+            entry = {"name": " ".join(x for x in (i.name, i.brand, i.size) if x), "quantity": i.quantity,
+                     "supermarket": m.name, "unit_price": pf["price"]}
+            if pf.get("product"):
+                entry["product"] = pf["product"]
+            mix_lines.append(entry)
     # Economia se ele confirmar a compra em CADA mercado (a escolha é dele):
     # cesta completa -> (cesta completa mais cara - total dele);
     # cesta incompleta -> por item que o mercado tem: (maior preço do item - preço dele) x qtd.
-    max_by_product: dict[str, float] = {}
-    for (pid, mid), o in best.items():
-        if mid in mk:
-            max_by_product[pid] = max(max_by_product.get(pid, 0.0), o.price)
+    max_by_item: dict[str, float] = {}
+    for i in priced:
+        vals = [pf["price"] for mid in mk if (pf := price_for(i, mid))]
+        if vals:
+            max_by_item[i.id] = max(vals)
     for r in results:
         if n and r["found"] == n:
             r["savings_if_chosen"] = round(worst_total - r["total"], 2)
         else:
             acc = 0.0
-            for i in linked:
-                o = best.get((i.product_id, r["supermarket_id"]))
-                if o:
-                    acc += (max_by_product.get(i.product_id, o.price) - o.price) * i.quantity
+            for i in priced:
+                pf = price_for(i, r["supermarket_id"])
+                if pf:
+                    acc += (max_by_item.get(i.id, pf["price"]) - pf["price"]) * i.quantity
             r["savings_if_chosen"] = round(acc, 2)
     return {
         "items_count": len(items), "comparable_count": n,
-        "unmatched": [i.name for i in items if not i.product_id],
+        "unmatched": [i.name for i in items if not i.product_id and not i.generic],
         "results": results,
         "best_market": best_r["supermarket"] if best_r else None,
         "best_total": best_r["total"] if best_r else 0,
@@ -1133,8 +1312,9 @@ async def save_compare(region: Optional[str] = None, list_id: Optional[str] = No
     comp = Comparison(user_id=user.id, list_id=lid, items_count=c["items_count"], best_market=c["best_market"],
                       best_total=c["best_total"], worst_total=c["worst_total"], savings=savings,
                       chosen_market=chosen_market, chosen_total=chosen_total,
-                      items_snapshot=[{"product_id": i.product_id, "name": i.name, "brand": i.brand,
-                                       "size": i.size, "quantity": i.quantity} for i in snap_items],
+                      items_snapshot=[{"product_id": i.product_id, "generic": i.generic, "name": i.name,
+                                       "brand": i.brand, "size": i.size, "quantity": i.quantity}
+                                      for i in snap_items],
                       results=[{k: r[k] for k in ("supermarket", "total", "found")} for r in c["results"]])
     res = await db.comparisons.insert_one(comp.to_mongo())
     comp.id = str(res.inserted_id)
@@ -1158,7 +1338,7 @@ async def repeat_comparison(cid: str, user: User = Depends(current_user)):
     comp = Comparison.from_mongo(doc)
     snap = comp.items_snapshot or []
     if not snap and comp.list_id:
-        snap = [{"product_id": i.product_id, "name": i.name, "brand": i.brand,
+        snap = [{"product_id": i.product_id, "generic": i.generic, "name": i.name, "brand": i.brand,
                  "size": i.size, "quantity": i.quantity}
                 for i in [ListItem.from_mongo(d) for d in
                           await db.list_items.find({"user_id": user.id, "list_id": comp.list_id}).to_list(500)]]
@@ -1174,7 +1354,8 @@ async def repeat_comparison(cid: str, user: User = Depends(current_user)):
     new_id = str(res.inserted_id)
     for it in snap:
         item = ListItem(user_id=user.id, list_id=new_id, product_id=it.get("product_id"),
-                        name=it.get("name", ""), brand=it.get("brand", ""), size=it.get("size", ""),
+                        generic=bool(it.get("generic")), name=it.get("name", ""),
+                        brand=it.get("brand", ""), size=it.get("size", ""),
                         quantity=int(it.get("quantity") or 1), checked=False)
         await db.list_items.insert_one(item.to_mongo())
     return {"list_id": new_id, "name": lst.name, "items_count": len(snap)}

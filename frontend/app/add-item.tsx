@@ -37,6 +37,11 @@ export default function AddItem() {
   const [brand, setBrand] = useState("");
   const [size, setSize] = useState("");
   const cats = useApi<string[]>("/categories");
+  const gens = useApi<{ name: string; size: string; category: string }[]>("/generics");
+  const norm = (x: string) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const genMatches = (gens.data ?? []).filter(
+    (g) => (!cat || g.category === cat) && (!dq || norm(g.name).includes(norm(dq))),
+  );
   const params = new URLSearchParams();
   if (dq) params.set("q", dq);
   if (cat) params.set("category", cat);
@@ -101,6 +106,27 @@ export default function AddItem() {
         <FlatList
           data={data}
           keyExtractor={(p) => p.id}
+          ListHeaderComponent={
+            genMatches.length > 0 ? (
+              <View style={{ gap: 8, marginBottom: 4 }}>
+                <Text style={styles.secTitle}>Itens padrão — sem marca, o app escolhe a mais barata em cada mercado</Text>
+                {genMatches.map((g, i) => (
+                  <View key={`${g.name}-${g.size}`} style={styles.row}>
+                    <ProductVisual name={g.name} category={g.category} size={46} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.name}>{g.name}</Text>
+                      <Text style={styles.meta}>{g.size} · qualquer marca</Text>
+                      <Text style={styles.best}>a lista fecha em mais mercados assim</Text>
+                    </View>
+                    <Pressable testID={`add-generic-button-${i}`} onPress={() => add({ generic: true, name: g.name, size: g.size, quantity: 1 }, g.name)} style={styles.plus}>
+                      <Ionicons name="add" size={24} color={colors.onBrandPrimary} />
+                    </Pressable>
+                  </View>
+                ))}
+                <Text style={styles.secTitle}>Produtos por marca</Text>
+              </View>
+            ) : undefined
+          }
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 140 + insets.bottom, gap: 8 }}
           ListEmptyComponent={<Text style={styles.none}>Nenhum produto no catálogo com esse nome.</Text>}
@@ -211,6 +237,7 @@ const useStyles = makeStyles((c) => ({
   searchInput: { flex: 1, fontSize: 16, color: c.onSurface, height: "100%" },
   none: { textAlign: "center", color: c.muted, padding: 24 },
   extTitle: { fontSize: 13, fontWeight: "800", color: c.muted, marginTop: 8 },
+  secTitle: { fontSize: 13, fontWeight: "900", color: c.onSurface, marginTop: 2 },
   row: {
     backgroundColor: c.surfaceSecondary,
     borderRadius: 16,

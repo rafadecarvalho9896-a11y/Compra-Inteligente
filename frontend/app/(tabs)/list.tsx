@@ -10,7 +10,7 @@ import { api, invalidateListQueries, money, withList, type MarketPrice, type Sho
 import { MarketLogo } from "@/src/components/market-logo";
 import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
-import { Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
+import { Badge, Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
 import { makeStyles, useTheme } from "@/src/theme";
@@ -27,6 +27,8 @@ export type Item = {
   checked: boolean;
   best_price: number | null;
   best_market: string | null;
+  best_product?: string | null;
+  generic?: boolean;
   category?: string;
   prices: MarketPrice[];
 };
@@ -296,7 +298,7 @@ export default function ListScreen() {
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomChrome + 24, gap: 8, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); listsQ.refetch(); }} tintColor={colors.brandSecondary} />}
           ListEmptyComponent={
-            <Empty icon="cart-outline" title="Sua lista está vazia" text="Adicione produtos com marca e tamanho para comparar preços entre os mercados.">
+            <Empty icon="cart-outline" title="Sua lista está vazia" text="Adicione itens padrão (sem marca) ou produtos com marca para comparar preços entre os mercados.">
               <Button testID="empty-add-item-button" title="Adicionar produto" icon="add" onPress={() => router.push("/add-item")} />
             </Empty>
           }
@@ -332,8 +334,15 @@ export default function ListScreen() {
                         {item.name}
                       </Text>
                       <Text style={styles.meta} numberOfLines={1}>
-                        {[item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
+                        {item.generic
+                          ? [item.size, "qualquer marca"].filter(Boolean).join(" · ")
+                          : [item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
                       </Text>
+                      {item.generic && (
+                        <View style={{ marginTop: 3, alignSelf: "flex-start" }}>
+                          <Badge text="SEM MARCA" tone="muted" />
+                        </View>
+                      )}
                     </Pressable>
                     {item.best_price != null ? (
                       item.prices && item.prices.length > 1 ? (
@@ -349,6 +358,12 @@ export default function ListScreen() {
                       )
                     ) : (
                       <Text style={styles.noPrice}>Sem oferta vigente encontrada</Text>
+                    )}
+                    {item.generic && item.best_product && (
+                      <Text style={styles.bestProduct} numberOfLines={1}>
+                        marca mais barata: {item.best_product}
+                        {item.prices?.[0]?.equivalent ? " · tamanho equivalente" : ""}
+                      </Text>
                     )}
                   </View>
                   <View style={styles.qty}>
@@ -391,9 +406,10 @@ export default function ListScreen() {
                     {item.prices.map((p, pi) => (
                       <View key={p.supermarket_id} style={styles.priceLine}>
                         <MarketLogo name={p.supermarket} size={24} />
-                        <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={1}>
+                        <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={2}>
                           {p.supermarket}
                           {pi === 0 ? " · menor preço" : ""}
+                          {p.product ? `\n${p.product}${p.equivalent ? " · tamanho equivalente" : ""}` : ""}
                         </Text>
                         <Text style={[styles.priceVal, pi === 0 && styles.priceBest]}>{money(p.price)}</Text>
                       </View>
@@ -480,6 +496,7 @@ const useStyles = makeStyles((c) => ({
   strike: { textDecorationLine: "line-through" },
   meta: { fontSize: 12, color: c.muted, marginTop: 1 },
   best: { fontSize: 12, color: c.brandSecondary, fontWeight: "700", marginTop: 3 },
+  bestProduct: { fontSize: 11, color: c.muted, fontWeight: "600" },
   noPrice: { fontSize: 12, color: c.warning, marginTop: 3 },
   qty: { flexDirection: "row", alignItems: "center", backgroundColor: c.brandTertiary, borderRadius: 12 },
   qBtn: { width: 36, height: 40, alignItems: "center", justifyContent: "center" },

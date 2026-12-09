@@ -24,7 +24,7 @@ type Result = {
   savings_if_chosen: number;
   found: number;
   missing: string[];
-  lines: { name: string; quantity: number; unit_price: number; subtotal: number }[];
+  lines: { name: string; quantity: number; unit_price: number; subtotal: number; product?: string; equivalent?: boolean }[];
 };
 type Comp = {
   items_count: number;
@@ -35,7 +35,7 @@ type Comp = {
   best_total: number;
   worst_total: number;
   savings: number;
-  best_mix: { total: number; lines: { name: string; quantity: number; supermarket: string; unit_price: number }[] };
+  best_mix: { total: number; lines: { name: string; quantity: number; supermarket: string; unit_price: number; product?: string }[] };
 };
 
 export default function CompareScreen() {
@@ -177,9 +177,17 @@ export default function CompareScreen() {
                     <View style={styles.lines}>
                       {r.lines.map((l, li) => (
                         <View key={`${l.name}-${li}`} style={styles.line}>
-                          <Text style={styles.lineName} numberOfLines={1}>
-                            {l.quantity}x {l.name}
-                          </Text>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.lineName} numberOfLines={1}>
+                              {l.quantity}x {l.name}
+                            </Text>
+                            {l.product && (
+                              <Text style={styles.lineProduct} numberOfLines={1}>
+                                {l.product}
+                                {l.equivalent ? " · tamanho equivalente" : ""}
+                              </Text>
+                            )}
+                          </View>
                           <Text style={styles.lineVal}>{money(l.subtotal)}</Text>
                         </View>
                       ))}
@@ -197,6 +205,7 @@ export default function CompareScreen() {
                 {data.best_mix.lines.map((l, li) => (
                   <Text key={`${l.name}-${li}`} style={styles.mixLine} numberOfLines={1}>
                     {l.quantity}x {l.name} — {money(l.unit_price)} no {l.supermarket}
+                    {l.product ? ` (${l.product})` : ""}
                   </Text>
                 ))}
               </View>
@@ -254,6 +263,7 @@ const useStyles = makeStyles((c) => ({
   total: { fontSize: 18, fontWeight: "900", color: c.onSurface },
   incomplete: { fontSize: 11, color: c.warning, fontWeight: "700" },
   lines: { borderTopWidth: 1, borderTopColor: c.divider, padding: 14, gap: 6 },
+  lineProduct: { fontSize: 11, color: c.muted, fontWeight: "600" },
   line: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   lineName: { flex: 1, color: c.onSurfaceSecondary },
   lineVal: { fontWeight: "700", color: c.onSurface },

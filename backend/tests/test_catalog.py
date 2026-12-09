@@ -219,3 +219,45 @@ def test_repeat_purchase_and_savings_by_month(session, auth):
     series = dash["savings_by_month"]
     assert len(series) == 6 and all("month" in x and "total" in x for x in series)
     assert series[-1]["total"] >= 12.0
+
+
+def test_generic_items_match_cheapest_brand(session, auth):
+    markets = session.get(f"{BASE}/api/supermarkets", headers=auth).json()
+    m1, m2 = markets[0]["id"], markets[1]["id"]
+
+    def prod(name, brand, size, prices):
+        r = session.post(f"{BASE}/api/products", headers=auth,
+                         json={"name": name, "brand": brand, "size": size})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        for mid, price in prices:
+            session.post(f"{BASE}/api/products/{pid}/prices", headers=auth,
+                         json={"supermarket_id": mid, "price": price})
+        return pid
+
+    # mesmo produto, marcas e tamanhos diferentes + uma armadilha integral
+    prod("Arroz Arbóreo", "MarcaCara", "5kg", [(m1, 30.0)])
+    prod("Arroz Arbóreo", "MarcaBarata", "5kg", [(m1, 25.0), (m2, 27.0)])
+    prod("Arroz Arbóreo Integral", "MarcaIntegral", "5kg", [(m2, 10.0)])
+    prod("Feijão Arbóreo", "MarcaFeijaoTeste", "500g", [(m1, 4.0)])
+
+    lst = session.post(f"{BASE}/api/lists", headers=auth, json={"name": f"Genérica {RUN}"}).json()
+    r = session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                     json={"generic": True, "name": "Arroz arbóreo", "size": "5kg", "quantity": 1})
+    assert r.status_code == 201 and r.json()["generic"] is True and r.json()["product_id"] is None
+    session.post(f"{BASE}/api/list/items?list_id={lst['id']}", headers=auth,
+                 json={"generic": True, "name": "Feijão arbóreo", "size": "1kg", "quantity": 1})
+
+    items = session.get(f"{BASE}/api/list?list_id={lst['id']}", headers=auth).json()
+    arroz = next(i for i in items if i["name"] == "Arroz arbóreo")
+    assert arroz["best_price"] == 25.0 and "marcabarata" in arroz["best_product"].lower()
+
+    comp = session.get(f"{BASE}/api/compare?list_id={lst['id']}", headers=auth).json()
+    assert comp["comparable_count"] == 2 and comp["unmatched"] == []
+    r1 = next(x for x in comp["results"] if x["supermarket_id"] == m1)
+    r2 = next(x for x in comp["results"] if x["supermarket_id"] == m2)
+    assert r1["found"] == 2 and r1["total"] == 33.0  # 25 (arroz) + 8 (feijão 500g -> 1kg)
+    feijao_line = next(l for l in r1["lines"] if "Feijão" in l["name"])
+    assert feijao_line["unit_price"] == 8.0 and feijao_line.get("equivalent") is True
+    assert r2["found"] == 1 and r2["total"] == 27.0  # integral NÃO entra no arroz comum
+    assert comp["best_mix"]["total"] == 33.0

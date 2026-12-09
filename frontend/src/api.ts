@@ -61,7 +61,7 @@ export const shortDate = (iso: string) => {
 };
 
 // ---- Listas de compras (múltiplas listas nomeadas) ----
-export type MarketPrice = { supermarket_id: string; supermarket: string; price: number };
+export type MarketPrice = { supermarket_id: string; supermarket: string; price: number; product?: string | null; equivalent?: boolean };
 
 export type ShoppingListSummary = {
   id: string;
