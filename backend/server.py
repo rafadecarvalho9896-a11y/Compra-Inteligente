@@ -807,7 +807,13 @@ async def extract_flyer_text(raw: bytes, content_type: str) -> str:
         # para ela e saiu da lista. Timeouts de rede NÃO abortam a cadeia:
         # cada tentativa que expira cai para a próxima (bug corrigido em
         # 07/12 — um ReadTimeout na retentativa derrubava o upload todo).
-        models = ["gemini-3.5-flash", "gemini-flash-latest",
+        # Flash-Lite primeiro: no nível gratuito ele tem ~500 requisições/
+        # dia contra ~20/dia do Flash (AI Studio, out-dez/2026) — e cada
+        # página de encarte é 1 requisição, então um encarte de 12 páginas
+        # quase estourava a cota do dia sozinho (502 em 08, 14 e 15/12).
+        # Flash continua como fallback de qualidade/disponibilidade.
+        models = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+                  "gemini-3.5-flash", "gemini-flash-latest",
                   "gemini-3-flash-preview"]
         async with httpx.AsyncClient(timeout=60) as http:
             last_exc: Exception | None = None
