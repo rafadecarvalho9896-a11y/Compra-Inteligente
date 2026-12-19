@@ -1,9 +1,10 @@
 import { router } from "expo-router";
-import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { Image, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { money } from "@/src/api";
+import { ProductVisual } from "@/src/components/product-visual";
 import { useAuth } from "@/src/auth";
 import { Badge, Ionicons, Loading, PressableScale, type IconName } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
@@ -18,6 +19,7 @@ type Deal = {
   price: number;
   regular_price: number;
   discount: number;
+  category?: string;
   supermarket: string;
   region: string;
 };
@@ -29,8 +31,11 @@ type Dash = {
   markets_count: number;
   list_count: number;
   alerts_triggered: number;
+  savings_by_month: { month: string; total: number }[];
   top_deals: Deal[];
 };
+
+const MONTH_PT = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
 const ACTIONS: { id: string; label: string; icon: IconName; to: string }[] = [
   { id: "list", label: "Minha lista", icon: "list", to: "/(tabs)/list" },
@@ -45,7 +50,7 @@ export default function Home() {
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
   const styles = useStyles();
   const { colors } = useTheme();
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const { data, isLoading, refetch, isRefetching } = useApi<Dash>("/dashboard");
 
   return (
@@ -58,8 +63,14 @@ export default function Home() {
             <Text style={styles.loc}>{data?.city ?? "Juiz de Fora - MG"}</Text>
           </View>
         </View>
-        <Pressable testID="logout-button" onPress={signOut} style={styles.iconBtn} hitSlop={6}>
-          <Ionicons name="log-out-outline" size={22} color={colors.onBrandPrimary} />
+        <Pressable testID="profile-button" onPress={() => router.push("/profile")} style={styles.avatarBtn} hitSlop={6}>
+          {user?.avatar ? (
+            <Image source={{ uri: user.avatar }} style={styles.avatarImg} />
+          ) : (
+            <Text style={styles.avatarTxt}>
+              {((user?.name?.trim().split(/\s+/)[0]?.[0] ?? "?") + (user?.name?.trim().split(/\s+/)[1]?.[0] ?? "")).toUpperCase()}
+            </Text>
+          )}
         </Pressable>
       </View>
 
@@ -91,6 +102,24 @@ export default function Home() {
               <Stat testID="stat-list-items" value={data?.list_count} label="itens na lista" />
             </View>
 
+            {!!data?.savings_by_month?.some((m) => m.total > 0) && (
+              <View style={styles.chartCard} testID="savings-chart">
+                <Text style={styles.chartTitle}>Economia por mês</Text>
+                <View style={styles.chartRow}>
+                  {data.savings_by_month.map((m) => {
+                    const max = Math.max(...data.savings_by_month.map((x) => x.total), 1);
+                    return (
+                      <View key={m.month} style={styles.barWrap}>
+                        <Text style={styles.barVal}>{m.total > 0 ? money(m.total) : ""}</Text>
+                        <View style={[styles.bar, { height: 6 + (m.total / max) * 52 }]} />
+                        <Text style={styles.barLabel}>{MONTH_PT[Number(m.month.slice(5, 7)) - 1] ?? ""}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
             {!!data?.alerts_triggered && (
               <PressableScale testID="alerts-triggered-banner" onPress={() => router.push("/alerts")} style={styles.alertBanner}>
                 <Ionicons name="notifications" size={20} color={colors.onAccent} />
@@ -119,8 +148,11 @@ export default function Home() {
             {data?.top_deals.map((d, i) => (
               <Animated.View key={`${d.product_id}-${d.supermarket}`} entering={FadeInDown.delay(i * 60)}>
                 <PressableScale testID={`deal-card-${i}`} onPress={() => router.push(`/product/${d.product_id}`)} style={styles.deal}>
-                  <View style={styles.discount}>
-                    <Text style={styles.discountText}>-{d.discount}%</Text>
+                  <View style={styles.visualWrap}>
+                    <ProductVisual name={d.name} category={d.category ?? ""} size={52} />
+                    <View style={styles.pill}>
+                      <Text style={styles.pillText}>-{d.discount}%</Text>
+                    </View>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.dealName} numberOfLines={1}>
@@ -169,6 +201,19 @@ const useStyles = makeStyles((c) => ({
   locRow: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 },
   loc: { color: c.onBrandPrimary, opacity: 0.85, fontSize: 13, fontWeight: "600" },
   iconBtn: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  avatarBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.18)",
+    borderWidth: 1.5,
+    borderColor: "rgba(255,255,255,0.55)",
+    overflow: "hidden",
+  },
+  avatarImg: { width: 44, height: 44, borderRadius: 22 },
+  avatarTxt: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
   heroBg: { position: "absolute", top: 0, left: 0, right: 0, height: 70, backgroundColor: c.brandPrimary },
   savings: {
     marginHorizontal: 16,
@@ -206,6 +251,13 @@ const useStyles = makeStyles((c) => ({
   },
   statValue: { fontSize: 22, fontWeight: "900", color: c.onSurface },
   statLabel: { fontSize: 12, color: c.muted },
+  chartCard: { marginHorizontal: 16, marginTop: 12, backgroundColor: c.surfaceSecondary, borderRadius: 20, padding: 16, borderWidth: 1, borderColor: c.border },
+  chartTitle: { fontSize: 15, fontWeight: "900", color: c.onSurface, marginBottom: 10 },
+  chartRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+  barWrap: { flex: 1, alignItems: "center", gap: 4 },
+  barVal: { fontSize: 9, fontWeight: "800", color: c.brandSecondary, height: 12 },
+  bar: { width: "70%", borderRadius: 6, backgroundColor: c.brandSecondary, minHeight: 6 },
+  barLabel: { fontSize: 11, color: c.muted, fontWeight: "700" },
   alertBanner: {
     marginHorizontal: 16,
     marginTop: 16,
@@ -242,15 +294,19 @@ const useStyles = makeStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
   },
-  discount: {
-    width: 52,
-    height: 52,
-    borderRadius: 14,
-    backgroundColor: c.accent,
-    alignItems: "center",
-    justifyContent: "center",
+  visualWrap: { position: "relative" },
+  pill: {
+    position: "absolute",
+    right: -7,
+    bottom: -7,
+    backgroundColor: c.error,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderWidth: 2,
+    borderColor: c.surfaceSecondary,
   },
-  discountText: { fontWeight: "900", color: c.onAccent, fontSize: 15 },
+  pillText: { color: "#FFFFFF", fontWeight: "900", fontSize: 11 },
   dealName: { fontWeight: "800", color: c.onSurface, fontSize: 15 },
   dealMeta: { color: c.muted, fontSize: 12, marginTop: 2 },
   old: { color: c.muted, fontSize: 12, textDecorationLine: "line-through" },

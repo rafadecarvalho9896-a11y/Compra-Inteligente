@@ -39,13 +39,29 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 export const money = (v?: number | null) =>
   v == null ? "—" : `R$ ${v.toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
 
+// Preço por kg ou por litro, para comparar tamanhos diferentes com justiça
+// (ex.: R$ 18,90 num pacote de 400g -> "R$ 47,25/kg"). Null quando o tamanho
+// não é peso/volume (unidades, pacotes sem medida etc.).
+export const unitPrice = (price?: number | null, size?: string | null): string | null => {
+  if (price == null || !size) return null;
+  const m = /([\d.,]+)\s*(kg|g|l|ml)\b/i.exec(size);
+  if (!m) return null;
+  const qty = parseFloat(m[1].replace(/\.(?=\d{3})/g, "").replace(",", "."));
+  if (!qty || qty <= 0) return null;
+  const unit = m[2].toLowerCase();
+  const base = unit === "kg" || unit === "l" ? qty : qty / 1000;
+  if (base <= 0) return null;
+  const label = unit === "kg" || unit === "g" ? "kg" : "L";
+  return `${money(price / base)}/${label}`;
+};
+
 export const shortDate = (iso: string) => {
   const d = new Date(iso);
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
 };
 
 // ---- Listas de compras (múltiplas listas nomeadas) ----
-export type MarketPrice = { supermarket_id: string; supermarket: string; price: number };
+export type MarketPrice = { supermarket_id: string; supermarket: string; price: number; product?: string | null; equivalent?: boolean };
 
 export type ShoppingListSummary = {
   id: string;

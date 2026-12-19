@@ -4,4 +4,8 @@
 // handlers; inside components useQueryClient() returns this same instance.
 import { QueryClient } from "@tanstack/react-query";
 
-export const queryClient = new QueryClient();
+// staleTime de 30s: voltar a uma tela mostra o cache na hora e atualiza por
+// trás, em vez de esperar o servidor gratuito a cada navegação.
+export const queryClient = new QueryClient({
+  defaultOptions: { queries: { staleTime: 30_000 } },
+});

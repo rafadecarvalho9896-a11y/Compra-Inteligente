@@ -1,14 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, Pressable, RefreshControl, Share, Text, TextInput, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { getActiveListId, setActiveListId } from "@/src/active-list";
 import { api, invalidateListQueries, money, withList, type MarketPrice, type ShoppingListSummary } from "@/src/api";
+import { MarketLogo } from "@/src/components/market-logo";
+import { ProductVisual } from "@/src/components/product-visual";
 import { ScreenHeader } from "@/src/components/screen-header";
-import { Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
+import { Badge, Button, Chips, Empty, Ionicons, Loading } from "@/src/components/ui";
 import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
 import { makeStyles, useTheme } from "@/src/theme";
@@ -25,6 +27,9 @@ export type Item = {
   checked: boolean;
   best_price: number | null;
   best_market: string | null;
+  best_product?: string | null;
+  generic?: boolean;
+  category?: string;
   prices: MarketPrice[];
 };
 
@@ -42,6 +47,7 @@ export default function ListScreen() {
   const [storedLoaded, setStoredLoaded] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"create" | "rename" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
 
   useEffect(() => {
@@ -61,16 +67,23 @@ export default function ListScreen() {
     }
   }, [storedLoaded, activeList, activeId]);
 
-  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>(
-    withList("/list", activeList?.id),
-    !!activeList,
-  );
+  const listPath = withList("/list", activeList?.id);
+  const { data, isLoading, refetch, isRefetching } = useApi<Item[]>(listPath, !!activeList);
 
-  const mutate = async (fn: () => Promise<unknown>) => {
+  // Mutações otimistas: a tela muda NA HORA (cache) e o servidor confirma por
+  // trás; se falhar, volta ao estado anterior. Marcar item e mexer na
+  // quantidade não esperam mais a ida e volta ao servidor.
+  const mutate = async (fn: () => Promise<unknown>, optimistic?: (items: Item[]) => Item[]) => {
+    let prev: Item[] | undefined;
+    if (optimistic) {
+      prev = qc.getQueryData<Item[]>([listPath]);
+      if (prev) qc.setQueryData<Item[]>([listPath], optimistic(prev));
+    }
     try {
       await fn();
       invalidateListQueries(qc);
     } catch (e: any) {
+      if (prev) qc.setQueryData([listPath], prev);
       toast(e.message, "error");
     }
   };
@@ -105,6 +118,7 @@ export default function ListScreen() {
 
   const removeList = async () => {
     if (!activeList) return;
+    setConfirmDelete(false);
     try {
       await api(`/lists/${activeList.id}`, { method: "DELETE" });
       toast(`Lista “${activeList.name}” excluída`);
@@ -117,7 +131,63 @@ export default function ListScreen() {
   };
 
   const estimate = (data ?? []).reduce((s, i) => s + (i.best_price ?? 0) * i.quantity, 0);
+
+  const shareList = async () => {
+    const items = data ?? [];
+    if (!activeList || items.length === 0) return;
+    const lines = items.map((i) => {
+      const nome = [i.name, i.brand, i.size].filter(Boolean).join(" ");
+      const best = i.best_price != null ? ` — ${money(i.best_price)}${i.best_market ? ` no ${i.best_market}` : ""}` : "";
+      return `• ${i.quantity}x ${nome}${best}`;
+    });
+    const message =
+      `🛒 *${activeList.name}* — Compra Inteligente\n\n${lines.join("\n")}\n\n` +
+      `💰 Melhor cenário: ${money(estimate)} comprando cada item no mercado mais barato.`;
+    try {
+      if (Platform.OS === "web") {
+        const nav = navigator as any;
+        if (nav.share) {
+          await nav.share({ title: activeList.name, text: message });
+        } else if (nav.clipboard?.writeText) {
+          await nav.clipboard.writeText(message);
+          toast("Lista copiada — é só colar onde quiser");
+        } else {
+          toast("Compartilhamento não disponível neste navegador", "error");
+        }
+        return;
+      }
+      await Share.share({ message, title: activeList.name });
+    } catch {
+      // usuário cancelou o compartilhamento
+    }
+  };
   const pct = activeList && activeList.items_count > 0 ? (activeList.checked_count / activeList.items_count) * 100 : 0;
+
+  // Modo compras por corredores: pendentes agrupados por categoria (na ordem
+  // em que se anda no mercado) e os já pegos no fim, na seção própria.
+  const AISLE_ORDER = ["Hortifruti", "Padaria", "Carnes", "Laticínios", "Congelados", "Mercearia", "Bebidas", "Higiene", "Limpeza", "Bebê", "Pet", "Outros"];
+  type Row = { header: string } | Item;
+  const rows: Row[] = (() => {
+    if (!data) return [];
+    const pending = data.filter((i) => !i.checked);
+    const done = data.filter((i) => i.checked);
+    const byCat = new Map<string, Item[]>();
+    pending.forEach((i) => {
+      const c = i.category ?? "Outros";
+      byCat.set(c, [...(byCat.get(c) ?? []), i]);
+    });
+    const cats = [...AISLE_ORDER.filter((c) => byCat.has(c)), ...[...byCat.keys()].filter((c) => !AISLE_ORDER.includes(c))];
+    const out: Row[] = [];
+    cats.forEach((c) => {
+      out.push({ header: c });
+      out.push(...(byCat.get(c) ?? []));
+    });
+    if (done.length) {
+      out.push({ header: `Já pegos (${done.length})` });
+      out.push(...done);
+    }
+    return out;
+  })();
 
   return (
     <View style={styles.root}>
@@ -125,9 +195,14 @@ export default function ListScreen() {
         title={activeList?.name ?? "Minha lista"}
         subtitle={`${data?.length ?? 0} itens · melhor cenário ${money(estimate)}`}
         right={
-          <Pressable testID="list-add-button" onPress={() => router.push("/add-item")} style={styles.addBtn}>
-            <Ionicons name="add" size={26} color={colors.onBrandPrimary} />
-          </Pressable>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable testID="list-share-button" onPress={shareList} style={styles.shareBtn}>
+              <Ionicons name="share-social-outline" size={22} color={colors.brandPrimary} />
+            </Pressable>
+            <Pressable testID="list-add-button" onPress={() => router.push("/add-item")} style={styles.addBtn}>
+              <Ionicons name="add" size={26} color={colors.onBrandPrimary} />
+            </Pressable>
+          </View>
         }
       />
       {lists.length > 0 && (
@@ -159,10 +234,21 @@ export default function ListScreen() {
             <Text style={styles.actionText}>Renomear</Text>
           </Pressable>
         )}
-        {activeList && lists.length > 1 && (
-          <Pressable testID="list-delete-button" onPress={removeList}>
+        {activeList && !confirmDelete && (
+          <Pressable testID="list-delete-button" onPress={() => setConfirmDelete(true)}>
             <Text style={[styles.actionText, { color: colors.warning }]}>Excluir</Text>
           </Pressable>
+        )}
+        {activeList && confirmDelete && (
+          <>
+            <Text style={[styles.actionText, { color: colors.warning }]}>Excluir “{activeList.name}”?</Text>
+            <Pressable testID="list-delete-confirm-button" onPress={removeList}>
+              <Text style={[styles.actionText, { color: colors.error, fontWeight: "900" }]}>Sim, excluir</Text>
+            </Pressable>
+            <Pressable testID="list-delete-cancel-button" onPress={() => setConfirmDelete(false)}>
+              <Text style={styles.actionText}>Cancelar</Text>
+            </Pressable>
+          </>
         )}
       </View>
       {editing && (
@@ -207,28 +293,37 @@ export default function ListScreen() {
         <Loading />
       ) : (
         <FlatList
-          data={data}
-          keyExtractor={(i) => i.id}
+          data={rows}
+          keyExtractor={(r) => ("header" in r ? `h-${r.header}` : r.id)}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomChrome + 24, gap: 8, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); listsQ.refetch(); }} tintColor={colors.brandSecondary} />}
           ListEmptyComponent={
-            <Empty icon="cart-outline" title="Sua lista está vazia" text="Adicione produtos com marca e tamanho para comparar preços entre os mercados.">
+            <Empty icon="cart-outline" title="Sua lista está vazia" text="Adicione itens padrão (sem marca) ou produtos com marca para comparar preços entre os mercados.">
               <Button testID="empty-add-item-button" title="Adicionar produto" icon="add" onPress={() => router.push("/add-item")} />
             </Empty>
           }
           renderItem={({ item, index }) => {
+            if ("header" in item) {
+              return <Text style={styles.doneHeader}>{item.header}</Text>;
+            }
             const expanded = expandedId === item.id;
             return (
               <Animated.View entering={FadeInDown.delay(index * 40)} style={[styles.row, item.checked && { opacity: 0.55 }]}>
                 <View style={styles.rowMain}>
                   <Pressable
                     testID={`list-item-check-${index}`}
-                    hitSlop={8}
-                    onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }))}
+                    hitSlop={12}
+                    onPress={() =>
+                      mutate(
+                        () => api(`/list/items/${item.id}`, { method: "PATCH", body: { checked: !item.checked } }),
+                        (items) => items.map((i) => (i.id === item.id ? { ...i, checked: !i.checked } : i)),
+                      )
+                    }
                     style={[styles.check, item.checked && styles.checkOn]}
                   >
-                    {item.checked && <Ionicons name="checkmark" size={18} color={colors.onBrandPrimary} />}
+                    {item.checked && <Ionicons name="checkmark" size={22} color={colors.onBrandPrimary} />}
                   </Pressable>
+                  <ProductVisual name={item.name} category={item.category ?? ""} size={46} />
                   <View style={{ flex: 1 }}>
                     <Pressable
                       disabled={!item.product_id}
@@ -239,23 +334,36 @@ export default function ListScreen() {
                         {item.name}
                       </Text>
                       <Text style={styles.meta} numberOfLines={1}>
-                        {[item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
+                        {item.generic
+                          ? [item.size, "qualquer marca"].filter(Boolean).join(" · ")
+                          : [item.brand, item.size].filter(Boolean).join(" · ") || "Sem marca definida"}
                       </Text>
+                      {item.generic && (
+                        <View style={{ marginTop: 3, alignSelf: "flex-start" }}>
+                          <Badge text="SEM MARCA" tone="muted" />
+                        </View>
+                      )}
                     </Pressable>
                     {item.best_price != null ? (
                       item.prices && item.prices.length > 1 ? (
                         <Pressable testID={`list-item-prices-${index}`} onPress={() => setExpandedId(expanded ? null : item.id)} hitSlop={4}>
-                          <Text style={styles.best} numberOfLines={1}>
+                          <Text style={styles.best} numberOfLines={2}>
                             {money(item.best_price)} no {item.best_market} · ver preços em {item.prices.length} mercados
                           </Text>
                         </Pressable>
                       ) : (
-                        <Text style={styles.best} numberOfLines={1}>
+                        <Text style={styles.best} numberOfLines={2}>
                           {money(item.best_price)} no {item.best_market}
                         </Text>
                       )
                     ) : (
                       <Text style={styles.noPrice}>Sem oferta vigente encontrada</Text>
+                    )}
+                    {item.generic && item.best_product && (
+                      <Text style={styles.bestProduct} numberOfLines={1}>
+                        marca mais barata: {item.best_product}
+                        {item.prices?.[0]?.equivalent ? " · tamanho equivalente" : ""}
+                      </Text>
                     )}
                   </View>
                   <View style={styles.qty}>
@@ -264,8 +372,14 @@ export default function ListScreen() {
                       style={styles.qBtn}
                       onPress={() =>
                         item.quantity > 1
-                          ? mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }))
-                          : mutate(() => api(`/list/items/${item.id}`, { method: "DELETE" }))
+                          ? mutate(
+                              () => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity - 1 } }),
+                              (items) => items.map((i) => (i.id === item.id ? { ...i, quantity: i.quantity - 1 } : i)),
+                            )
+                          : mutate(
+                              () => api(`/list/items/${item.id}`, { method: "DELETE" }),
+                              (items) => items.filter((i) => i.id !== item.id),
+                            )
                       }
                     >
                       <Ionicons name={item.quantity > 1 ? "remove" : "trash-outline"} size={18} color={colors.brandPrimary} />
@@ -276,7 +390,12 @@ export default function ListScreen() {
                     <Pressable
                       testID={`list-item-inc-${index}`}
                       style={styles.qBtn}
-                      onPress={() => mutate(() => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }))}
+                      onPress={() =>
+                        mutate(
+                          () => api(`/list/items/${item.id}`, { method: "PATCH", body: { quantity: item.quantity + 1 } }),
+                          (items) => items.map((i) => (i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i)),
+                        )
+                      }
                     >
                       <Ionicons name="add" size={18} color={colors.brandPrimary} />
                     </Pressable>
@@ -286,9 +405,11 @@ export default function ListScreen() {
                   <View style={styles.prices} testID={`list-item-prices-detail-${index}`}>
                     {item.prices.map((p, pi) => (
                       <View key={p.supermarket_id} style={styles.priceLine}>
-                        <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={1}>
+                        <MarketLogo name={p.supermarket} size={24} />
+                        <Text style={[styles.priceMarket, pi === 0 && styles.priceBest]} numberOfLines={2}>
                           {p.supermarket}
                           {pi === 0 ? " · menor preço" : ""}
+                          {p.product ? `\n${p.product}${p.equivalent ? " · tamanho equivalente" : ""}` : ""}
                         </Text>
                         <Text style={[styles.priceVal, pi === 0 && styles.priceBest]}>{money(p.price)}</Text>
                       </View>
@@ -318,6 +439,16 @@ const useStyles = makeStyles((c) => ({
     height: 48,
     borderRadius: 24,
     backgroundColor: c.brandPrimary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  shareBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: c.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: c.border,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -351,25 +482,27 @@ const useStyles = makeStyles((c) => ({
   },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
   check: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     borderWidth: 2,
     borderColor: c.borderStrong,
     alignItems: "center",
     justifyContent: "center",
   },
   checkOn: { backgroundColor: c.brandSecondary, borderColor: c.brandSecondary },
+  doneHeader: { fontSize: 13, fontWeight: "800", color: c.muted, marginTop: 10, marginBottom: 2, textTransform: "uppercase", letterSpacing: 0.5 },
   name: { fontSize: 15, fontWeight: "800", color: c.onSurface },
   strike: { textDecorationLine: "line-through" },
   meta: { fontSize: 12, color: c.muted, marginTop: 1 },
   best: { fontSize: 12, color: c.brandSecondary, fontWeight: "700", marginTop: 3 },
+  bestProduct: { fontSize: 11, color: c.muted, fontWeight: "600" },
   noPrice: { fontSize: 12, color: c.warning, marginTop: 3 },
   qty: { flexDirection: "row", alignItems: "center", backgroundColor: c.brandTertiary, borderRadius: 12 },
   qBtn: { width: 36, height: 40, alignItems: "center", justifyContent: "center" },
   qText: { minWidth: 20, textAlign: "center", fontWeight: "900", color: c.onBrandTertiary },
   prices: { marginTop: 10, borderTopWidth: 1, borderTopColor: c.divider, paddingTop: 8, gap: 4 },
-  priceLine: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  priceLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   priceMarket: { flex: 1, fontSize: 13, color: c.onSurfaceSecondary },
   priceVal: { fontSize: 13, fontWeight: "700", color: c.onSurface },
   priceBest: { color: c.brandSecondary, fontWeight: "800" },

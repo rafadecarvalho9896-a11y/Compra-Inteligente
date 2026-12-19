@@ -18,7 +18,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#12462A"
       },
       "package": "com.rafaelcarvalho.comprainteligente",
       "permissions": [
@@ -38,7 +38,7 @@
           "image": "./assets/images/splash-image.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#000000"
+          "backgroundColor": "#12462A"
         }
       ],
       "expo-font",
@@ -52,6 +52,12 @@
         {
           "photosPermission": "Escolha fotos de encartes para extrair ofertas",
           "cameraPermission": "Fotografe encartes para comparar preços"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Use a câmera para escanear códigos de barras dos produtos"
         }
       ]
     ],
