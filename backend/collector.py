@@ -45,12 +45,14 @@ def get(url: str, **kw) -> requests.Response:
     """GET com novas tentativas: o proxy até o PortaFolhetos falha de forma
     intermitente (ProxyError recorrente em 09-15/12/2026, inclusive nas
     coletas das 07:39 e 11:07) e volta a responder minutos depois.
-    Espaçamento crescente até ~8 min no total. Só repete em erro de rede,
+    Espaçamento crescente até ~18 min no total (o proxy falha
+    principalmente no começo da manhã; a coleta diária roda às 09:07
+    desde 16/12/2026 por esse motivo). Só repete em erro de rede,
     nunca em HTTP 4xx/5xx."""
     import time
     timeout = kw.pop("timeout", 40)
     last_exc = None
-    for attempt, wait in enumerate((0, 15, 45, 120, 300)):
+    for attempt, wait in enumerate((0, 15, 45, 120, 300, 600)):
         if wait:
             time.sleep(wait)
         try:
@@ -246,6 +248,30 @@ def fetch_cataloguethisweek(slug: str, valid_days: int) -> list[dict]:
              "edition_id": edition, "source": "fonte alternativa"}]
 
 
+def fetch_bramil() -> list[dict]:
+    """Home do Bramil → PDF do folheto vigente (wp-content/uploads)."""
+    html = get("https://bramil.com.br/").text
+    pdfs = sorted(set(re.findall(r'href="(https?://[^"]+\.pdf)"', html)))
+    return [{"kind": "pdf", "url": u, "valid_days": 7} for u in pdfs]
+
+
+def fetch_royal() -> list[dict]:
+    """Pasta pública do Drive com os encartes do Royal de Três Rios
+    (linkada em royalsupermercados.com.br/institucional/pagina/encartes).
+    Coleta todos os PDFs da pasta, menos catálogos institucionais."""
+    folder = "1T8aNB9gNQYw7knqJBZb6ApbNFSOyyRqL"  # Encartes - TRÊS RIOS
+    html = get(f"https://drive.google.com/embeddedfolderview?id={folder}#list").text
+    jobs = []
+    for fid, title in re.findall(r'/file/d/([A-Za-z0-9_-]+).*?>([^<]{3,80})<', html, re.S):
+        title = title.strip()
+        if not title.lower().endswith(".pdf") or "catálogo" in title.lower() or "catalogo" in title.lower():
+            continue
+        jobs.append({"kind": "pdf",
+                     "url": f"https://drive.google.com/uc?export=download&id={fid}",
+                     "valid_days": 7})
+    return jobs
+
+
 FETCHERS = {
     # nome exibido: (buscador, trecho p/ casar com o nome do mercado no app,
     #                slug do fallback CatalogueThisWeek ou None, valid_days do fallback)
@@ -262,6 +288,9 @@ FETCHERS = {
         "supermercados bh", None, 7),
     "Assaí": (lambda: fetch_portafolhetos(
         "assai-atacadista", prefer=("ofertas-mg",), strict=True), "assa", None, 7),
+    # Três Rios - RJ (adicionados em 2026-12-27)
+    "Bramil": (fetch_bramil, "bramil", None, 7),
+    "Royal": (fetch_royal, "royal", None, 7),
 }
 
 
