@@ -384,7 +384,7 @@ async def current_offers(product_ids: Optional[list[str]] = None, region: Option
     if region:
         ids = [str(d["_id"]) async for d in db.supermarkets.find({"region": region}, {"_id": 1})]
         q["supermarket_id"] = {"$in": ids}
-    return [Offer.from_mongo(d) for d in await db.offers.find(q).to_list(5000)]
+    return [Offer.from_mongo(d) for d in await db.offers.find(q).to_list(20000)]
 
 
 GENERIC_ITEMS = [
@@ -494,7 +494,7 @@ async def compute_generic_prices(gen_items: list) -> dict:
     """Preços por mercado de todos os itens genéricos de uma lista."""
     if not gen_items:
         return {}
-    all_products = [Product.from_mongo(d) for d in await db.products.find({}).to_list(2000)]
+    all_products = [Product.from_mongo(d) for d in await db.products.find({}).to_list(20000)]
     cand_by_item, cand_ids = {}, set()
     for gi in gen_items:
         cands = generic_candidates(gi.name, all_products)
