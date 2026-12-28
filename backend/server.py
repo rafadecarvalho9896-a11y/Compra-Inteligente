@@ -1475,6 +1475,9 @@ SEED_MARKETS = [
     ("Carrefour Hipermercado", "Av. Presidente Itamar Franco, Cascatinha", "Cascatinha", "#0E5AA7"),
     ("Pais & Filhos Supermercados", "Rua Halfeld, Centro", "Centro", "#D62E2E"),
     ("Mart Minas", "Av. Juiz de Fora, Granjas Betânia", "Granjas Betânia", "#E86A10"),
+    # Três Rios - RJ (adicionados em 2026-12-27 a pedido do Rafael)
+    ("Bramil Supermercados", "Av. Condessa do Rio Novo, 1365, Centro", "Três Rios - RJ", "#1B2A6B", "Três Rios - RJ"),
+    ("Royal Supermercados", "Rua Jacinto Sobrinho, 1, Vila Isabel", "Três Rios - RJ", "#E30613", "Três Rios - RJ"),
 ]
 SEED_PRODUCTS = [
     ("Arroz Branco Tipo 1", "Tio João", "5kg", "Mercearia", 27.9),
@@ -1697,10 +1700,18 @@ SEED_CATALOG = [
 async def seed():
     """Idempotent: adds any missing market/product and the base catalog (no prices)."""
     mids = []
-    for name, addr, region, color in SEED_MARKETS:
+    for entry in SEED_MARKETS:
+        name, addr, region, color = entry[:4]
+        city = entry[4] if len(entry) > 4 else CITY
         d = await db.supermarkets.find_one({"name": name})
-        mid = str(d["_id"]) if d else str((await db.supermarkets.insert_one(
-            Supermarket(name=name, address=addr, region=region, color=color).to_mongo())).inserted_id)
+        if d:
+            await db.supermarkets.update_one(
+                {"_id": d["_id"]},
+                {"$set": {"address": addr, "region": region, "color": color, "city": city}})
+            mid = str(d["_id"])
+        else:
+            mid = str((await db.supermarkets.insert_one(
+                Supermarket(name=name, address=addr, region=region, color=color, city=city).to_mongo())).inserted_id)
         mids.append((mid, name))
     pids = []
     for name, brand, size, cat, base in SEED_PRODUCTS:

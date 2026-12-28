@@ -38,7 +38,7 @@ export default function FlyersScreen() {
 
   return (
     <View style={styles.root}>
-      <ScreenHeader title="Central de encartes" subtitle="Ofertas por região em Juiz de Fora" />
+      <ScreenHeader title="Central de encartes" subtitle="Ofertas por região" />
       <Chips options={regions} value={region} onChange={setRegion} testIDPrefix="flyers-region-chip" />
       <FlatList
         data={isLoading ? [] : list}

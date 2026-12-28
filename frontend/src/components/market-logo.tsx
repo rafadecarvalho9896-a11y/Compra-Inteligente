@@ -16,6 +16,8 @@ const BRAND: Record<string, { initials: string; color: string }> = {
   "Carrefour Hipermercado": { initials: "C", color: "#0E5AA7" },
   "Pais & Filhos Supermercados": { initials: "P&F", color: "#D62E2E" },
   "Mart Minas": { initials: "MM", color: "#E86A10" },
+  "Bramil Supermercados": { initials: "Br", color: "#1B2A6B" },
+  "Royal Supermercados": { initials: "R", color: "#E30613" },
 };
 
 function fallbackBrand(name: string): { initials: string; color: string } {
